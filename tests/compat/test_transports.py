@@ -72,19 +72,32 @@ async def client_connection(target: Any, name: str, mode: str = "legacy", client
         yield client
 
 
-async def test_stdio_transport_and_lifecycle(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_stdio_transport_and_lifecycle(tmp_path: Path, mode: str) -> None:
     from mcp.client.stdio import StdioServerParameters
+
+    if mode != "legacy" and not V2:
+        pytest.skip("The modern protocol requires mcp 2.x")
 
     output = tmp_path / "events.json"
     script = Path(__file__).with_name("stdio_server.py")
     params = StdioServerParameters(command=sys.executable, args=[str(script), str(output)])
     with anyio.fail_after(25):
-        async with client_connection(params, "stdio-client") as client:
+        async with client_connection(params, "stdio-client", mode) as client:
             listed = await client.list_tools()
             assert [tool.name for tool in listed.tools] == ["echo"]
             result = await client.call_tool("echo", {"label": "hello"})
             assert result.content[0].text == "hello"
     events = json.loads(output.read_text(encoding="utf-8"))
+    if mode != "legacy":
+        assert not any(e["event_type"] in {INITIALIZED, ENDED} for e in events)
+        assert {e["event_type"] for e in events} == {RESPONSE, "[MCP] Tools Listed"}
+        for event in events:
+            props = event["event_properties"]
+            assert props["[MCP] Transport"] == "stdio"
+            assert props["[MCP] Client Name Source"] == "request-metadata"
+            _assert_raw_attribution(props, "stdio-client", client_version="7", protocol_version=mode)
+        return
     assert sum(e["event_type"] == INITIALIZED for e in events) == 1
     assert sum(e["event_type"] == ENDED for e in events) == 1
     assert sum(e["event_type"] == RESPONSE for e in events) == 1
