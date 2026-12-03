@@ -28,9 +28,29 @@ INITIALIZED = "[MCP] Session Initialized"
 ENDED = "[MCP] Session Ended"
 
 
+def _assert_raw_attribution(
+    props: dict[str, Any],
+    name: str,
+    *,
+    client_version: str | None = None,
+    user_agent: str | None = None,
+    protocol_version: str | None = None,
+) -> None:
+    for key, expected in {
+        "[MCP] Client Name": name,
+        "[MCP] Client Version": client_version,
+        "[MCP] User Agent": user_agent,
+        "[MCP] Protocol Version": protocol_version,
+    }.items():
+        if expected is None:
+            assert key not in props
+        else:
+            assert props[key] == expected
+
+
 @asynccontextmanager
-async def client_connection(target: Any, name: str, mode: str = "legacy"):
-    info = Implementation(name=name, version="7")
+async def client_connection(target: Any, name: str, mode: str = "legacy", client_version: str = "7"):
+    info = Implementation(name=name, version=client_version)
     async with AsyncExitStack() as stack:
         if V2:
             from mcp import Client
@@ -52,19 +72,32 @@ async def client_connection(target: Any, name: str, mode: str = "legacy"):
         yield client
 
 
-async def test_stdio_transport_and_lifecycle(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_stdio_transport_and_lifecycle(tmp_path: Path, mode: str) -> None:
     from mcp.client.stdio import StdioServerParameters
+
+    if mode != "legacy" and not V2:
+        pytest.skip("The modern protocol requires mcp 2.x")
 
     output = tmp_path / "events.json"
     script = Path(__file__).with_name("stdio_server.py")
     params = StdioServerParameters(command=sys.executable, args=[str(script), str(output)])
     with anyio.fail_after(25):
-        async with client_connection(params, "stdio-client") as client:
+        async with client_connection(params, "stdio-client", mode) as client:
             listed = await client.list_tools()
             assert [tool.name for tool in listed.tools] == ["echo"]
             result = await client.call_tool("echo", {"label": "hello"})
             assert result.content[0].text == "hello"
     events = json.loads(output.read_text(encoding="utf-8"))
+    if mode != "legacy":
+        assert not any(e["event_type"] in {INITIALIZED, ENDED} for e in events)
+        assert {e["event_type"] for e in events} == {RESPONSE, "[MCP] Tools Listed"}
+        for event in events:
+            props = event["event_properties"]
+            assert props["[MCP] Transport"] == "stdio"
+            assert props["[MCP] Client Name Source"] == "request-metadata"
+            _assert_raw_attribution(props, "stdio-client", client_version="7", protocol_version=mode)
+        return
     assert sum(e["event_type"] == INITIALIZED for e in events) == 1
     assert sum(e["event_type"] == ENDED for e in events) == 1
     assert sum(e["event_type"] == RESPONSE for e in events) == 1
@@ -82,6 +115,9 @@ async def test_stdio_transport_and_lifecycle(tmp_path: Path) -> None:
         assert props["[MCP] Protocol Version"] == negotiated
         assert props["[MCP] Client Name Source"] == "handshake"
         assert "[MCP] User Agent" not in props
+        _assert_raw_attribution(
+            props, "stdio-client", client_version="7", protocol_version=negotiated,
+        )
 
 
 @asynccontextmanager
@@ -134,6 +170,7 @@ async def test_streamable_http_transport_and_client_isolation(mode: str) -> None
     analytics.instrument_server(server, user_id="http-user")
     scopes = []
     sessions = []
+    versions = {"client-one": "7", "client-two": "8"}
 
     @server.tool()
     @analytics.instrument_tool(name="echo")
@@ -160,7 +197,7 @@ async def test_streamable_http_transport_and_client_isolation(mode: str) -> None
         server._lowlevel_server.run = unexpected_run
 
     async def exercise(url: str, name: str) -> None:
-        async with client_connection(url, name, mode) as client:
+        async with client_connection(url, name, mode, client_version=versions[name]) as client:
             listed = await client.list_tools()
             assert [tool.name for tool in listed.tools] == ["echo"]
             for _ in range(2):
@@ -182,6 +219,12 @@ async def test_streamable_http_transport_and_client_isolation(mode: str) -> None
         "client-one",
         "client-two",
     }
+    protocol_by_client = {
+        event["event_properties"]["[MCP] Client Name"]:
+        event["event_properties"]["[MCP] Protocol Version"]
+        for event in analytics.get_events(INITIALIZED)
+    }
+    user_agent = f"python-httpx2/{version('httpx2')}" if V2 else f"python-httpx/{httpx.__version__}"
     for event in responses:
         props = event["event_properties"]
         assert props["[MCP] Client Name"] == props["[MCP] Rationale"]
@@ -194,6 +237,13 @@ async def test_streamable_http_transport_and_client_isolation(mode: str) -> None
             assert props["[MCP] Protocol Version"] == sessions[0][1]
         else:
             assert props["[MCP] Protocol Version"].startswith("2025-")
+        _assert_raw_attribution(
+            props,
+            props["[MCP] Rationale"],
+            client_version=versions[props["[MCP] Rationale"]],
+            user_agent=user_agent,
+            protocol_version=protocol_by_client[props["[MCP] Rationale"]] if mode == "legacy" else mode,
+        )
     if V2:
         assert len({id(scope) for scope in scopes}) == 4
         assert {name for name, _ in sessions} == {"client-one", "client-two"}
@@ -271,6 +321,10 @@ async def test_legacy_http_uses_negotiated_version_when_request_omits_it(statele
             )
 
     init = analytics.get_events(INITIALIZED)[0]["event_properties"]
+    _assert_raw_attribution(
+        init, "cursor-vscode", client_version="1.0.0",
+        user_agent="claude-code/2.1.311 (sdk-cli)", protocol_version=negotiated,
+    )
     assert init["[MCP] Protocol Version"] == negotiated
     assert init["[MCP] Client Family"] == "cursor"
     assert init["[MCP] Client Surface"] == "vscode"
@@ -278,6 +332,7 @@ async def test_legacy_http_uses_negotiated_version_when_request_omits_it(statele
     assert init["[MCP] Client Family Source"] == "client-name"
     props = analytics.get_events(RESPONSE)[0]["event_properties"]
     if stateless:
+        _assert_raw_attribution(props, "unknown", user_agent="claude-code/2.1.311 (sdk-cli)")
         assert "[MCP] Protocol Version" not in props
         assert props["[MCP] Client Name"] == "unknown"
         assert props["[MCP] Client Name Source"] == "none"
@@ -286,6 +341,10 @@ async def test_legacy_http_uses_negotiated_version_when_request_omits_it(statele
         assert props["[MCP] Client Family Source"] == "user-agent"
         assert not analytics.get_events(ENDED)
     else:
+        _assert_raw_attribution(
+            props, "cursor-vscode", client_version="1.0.0",
+            user_agent="claude-code/2.1.311 (sdk-cli)", protocol_version=negotiated,
+        )
         assert props["[MCP] Protocol Version"] == negotiated
         assert props["[MCP] Client Name Source"] == "handshake"
         assert props["[MCP] Client Family"] == "cursor"
@@ -303,3 +362,58 @@ async def test_legacy_http_uses_negotiated_version_when_request_omits_it(statele
         assert later["[MCP] Client Name Source"] == "handshake"
         assert later["[MCP] Client Family"] == "cursor"
         assert later["[MCP] Protocol Version"] == negotiated
+
+
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_sessionless_tool_call_without_initialize_or_client_info(mode: str) -> None:
+    if mode != "legacy" and not V2:
+        pytest.skip("The modern protocol requires mcp 2.x")
+    if V2:
+        from mcp.server.mcpserver import MCPServer
+
+        server = MCPServer("http-compat")
+        app = server.streamable_http_app(stateless_http=True, json_response=True)
+    else:
+        from mcp.server.fastmcp import FastMCP
+
+        server = FastMCP("http-compat", stateless_http=True, json_response=True)
+        app = server.streamable_http_app()
+    analytics = MockAmplitudeMCPAnalytics(server_name="http-compat", server_version="1")
+    analytics.instrument_server(server, user_id="http-user")
+
+    @server.tool()
+    @analytics.instrument_tool(name="echo")
+    async def echo(label: str) -> str:
+        return label
+
+    headers = {
+        "accept": "application/json, text/event-stream",
+        "user-agent": "python-httpx/0.28.1",
+    }
+    params: dict[str, Any] = {"name": "echo", "arguments": {"label": "hello"}}
+    if mode != "legacy":
+        headers.update({"mcp-protocol-version": mode, "mcp-method": "tools/call", "mcp-name": "echo"})
+        params["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": mode,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+
+    with anyio.fail_after(15):
+        async with http_server(app) as url, httpx.AsyncClient(headers=headers) as client:
+            response = await client.post(url, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params,
+            })
+            assert response.is_success, response.text
+            assert "mcp-session-id" not in response.headers
+            assert response.json()["result"]["content"][0]["text"] == "hello"
+
+    assert not analytics.get_events(INITIALIZED)
+    assert not analytics.get_events(ENDED)
+    calls = analytics.get_events(RESPONSE)
+    assert len(calls) == 1
+    # The v2 legacy stateless adapter seeds its public context with the wire default.
+    protocol_version = ("2025-03-26" if V2 else None) if mode == "legacy" else mode
+    _assert_raw_attribution(
+        calls[0]["event_properties"], "unknown", user_agent=headers["user-agent"],
+        protocol_version=protocol_version,
+    )
