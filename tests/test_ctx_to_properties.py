@@ -18,6 +18,7 @@ from amplitude_mcp_analytics.context.types import (
     McpTenant,
     McpToolMeta,
 )
+from amplitude_mcp_analytics.core.identity import session_id_digest
 from amplitude_mcp_analytics.tracking.ctx_to_properties import (
     ctx_to_amplitude_fields,
     ctx_to_amplitude_fields_for_tool,
@@ -89,7 +90,8 @@ class TestCtxToAmplitudeFields:
                 identity=McpIdentity(user_id="u1", resolved_from="explicit"),
             )
         ).event_properties
-        assert sessionful["session_id"] == "sess-abc"
+        assert sessionful["session_id"] == session_id_digest("sess-abc")
+        assert sessionful["session_id"] != "sess-abc"
         assert sessionful["anchor_type"] == "session-id"
 
         traced = ctx_to_amplitude_fields(
@@ -227,7 +229,7 @@ class TestCtxToAmplitudeFieldsForTool:
 
         assert mapped.user_id == "u1"
         assert mapped.groups == {"org id": "36958"}
-        assert mapped.event_properties["session_id"] == "sess-1"
+        assert mapped.event_properties["session_id"] == session_id_digest("sess-1")
 
     def test_promotes_the_request_scope_rationale_and_response_http_status(self) -> None:
         ctx = create_tool_context(
@@ -279,7 +281,7 @@ class TestReservedFieldsToProperties:
         assert_subset(
             props,
             {
-                "[MCP] Session ID": "sess-1",
+                "[MCP] Session ID": session_id_digest("sess-1"),
                 "[MCP] Server Name": "my-server",
                 "[MCP] Server Version": "1.0.0",
                 "[MCP] Transport": "streamable-http",

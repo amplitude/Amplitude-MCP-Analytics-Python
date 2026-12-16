@@ -8,7 +8,9 @@ property names, property precedence, the anonymous-drop rule, the error-type
 taxonomy, and the anchor-derived identity math (`uuid5` over the
 `f08626eb-3a5c-4f3a-bec2-227ab3178022` namespace) are identical, so the same
 anchor produces the same `device_id` from either SDK and dashboards can slice
-both without special-casing.
+both without special-casing. A session-id anchor's emitted `[MCP] Session ID`
+and fallback `user_id` are the lowercase hex SHA-256 of the UTF-8 session id,
+not the transport value. `device_id` is still `uuid5` of the raw anchor key.
 
 Both SDKs emit raw-name and family-detection provenance by default and use the
 same [client attribution rules](./docs/events.md#client-identity). Missing User

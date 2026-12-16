@@ -12,6 +12,7 @@ from amplitude_mcp_analytics.core.identity import (
     AMP_MCP_NAMESPACE,
     ServerIdentity,
     resolve_identity_from_chain,
+    session_id_digest,
 )
 from conftest import ListLogger
 
@@ -165,7 +166,20 @@ class TestAnchorBasedIdentity:
         result = resolve_identity_from_chain(anchor=SESSION_ANCHOR)
 
         assert result.identity.resolved_from == "anchor"
-        assert result.identity.user_id == "session-id:sess-abc"
+        assert result.identity.user_id == f"session-id:{session_id_digest('sess-abc')}"
+        assert "sess-abc" not in (result.identity.user_id or "")
+        assert result.identity.device_id == "5fce1aa7-c7c0-53ad-a89b-7a43e0e8dea5"
+
+    def test_session_user_id_is_a_digest_shared_with_the_node_sdk(self) -> None:
+        raw = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+        digest = "c7aa09cd25da8b6ab686f96da282d29ce9a7a2a0d7c27e1e359eb2cac6fbfaaf"
+        assert session_id_digest(raw) == digest
+
+        result = resolve_identity_from_chain(anchor=McpAnchor(type="session-id", value=raw))
+        assert result.identity.user_id == f"session-id:{digest}"
+        assert raw not in (result.identity.user_id or "")
+        # device_id still hashes the raw anchor key. The Node porting guide pins this.
+        assert result.identity.device_id == "18ac030b-d5ba-5b6a-a79f-ad6b992b1ef4"
 
     def test_derives_user_id_and_device_id_from_a_trace_anchor(self) -> None:
         result = resolve_identity_from_chain(anchor=TRACE_ANCHOR)

@@ -13,6 +13,7 @@ from amplitude_mcp_analytics.context.types import (
     McpTenant,
     McpToolMeta,
 )
+from amplitude_mcp_analytics.core.identity import session_id_digest
 from amplitude_mcp_analytics.tracking.track import track_tool_event
 from conftest import make_amplitude
 
@@ -52,7 +53,7 @@ class TestTrackToolEvent:
         assert event["groups"] == {"org id": "36958"}
         props = event["event_properties"]
         # server-scope inherited
-        assert props["[MCP] Session ID"] == "sess-1"
+        assert props["[MCP] Session ID"] == session_id_digest("sess-1")
         assert props["[MCP] Server Name"] == "my-server"
         # tool-scope added
         assert props["[MCP] Tool Name"] == "search_docs"

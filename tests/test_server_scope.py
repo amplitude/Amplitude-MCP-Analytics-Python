@@ -31,6 +31,7 @@ from mcp.shared.memory import (
 from mcp.types import Implementation
 
 from amplitude_mcp_analytics import McpTenant
+from amplitude_mcp_analytics.core.identity import session_id_digest
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
 from amplitude_mcp_analytics.types import AmplitudeEvent
 
@@ -318,5 +319,5 @@ async def test_bound_session_id_anchors_http_tool_events() -> None:
 
     props = analytics.get_events(RESPONSE)[0]["event_properties"]
     assert props["[MCP] Transport"] == "streamable-http"
-    assert props["[MCP] Session ID"] == "sess-host-managed"
+    assert props["[MCP] Session ID"] == session_id_digest("sess-host-managed")
     assert props["[MCP] Anchor Type"] == "session-id"

@@ -69,9 +69,11 @@ match wins):
 | 4 | Correlation anchor available (process / session id / trace) | `anchor` |
 | 5 | Anonymous per-request floor | `anonymous` |
 
-- **`user_id`** — the resolved user id. At level 4 it is the synthetic key
-  `<anchor type>:<anchor value>` (e.g. `process:12345-1f0c…`,
-  `session-id:8f4c…`); at level 5 it is `anonymous:<device id>`.
+- **`user_id`** — the resolved user id. At level 4 a session-id anchor uses
+  `session-id:` plus the lowercase hex SHA-256 of the session id. A process or
+  trace anchor still uses `<anchor type>:<anchor value>` (e.g.
+  `process:12345-1f0c…`, `trace:4bf92f…`). At level 5 it is
+  `anonymous:<device id>`.
 - **`device_id`** — the resolved device id. When you supply a `user_id` without
   a `device_id`, the SDK derives a stable device id from the anchor (a UUIDv5 of
   the anchor key, under this SDK's private namespace) so calls in the same
@@ -107,8 +109,8 @@ identity floor:
 | Transport | Anchor (`[MCP] Anchor Type`) | Anchor value | `[MCP] Session ID` |
 | -- | -- | -- | -- |
 | stdio | `process` | Server process id | `no-session` |
-| Streamable HTTP, session id present (stateful) | `session-id` | The transport session id (`mcp-session-id` header) | The session id |
-| SSE | `session-id` | The `session_id` query param | The session id |
+| Streamable HTTP, session id present (stateful) | `session-id` | The transport session id (`mcp-session-id` header; used to derive `device_id`; not sent) | SHA-256 hex digest of that session id |
+| SSE | `session-id` | The `session_id` query param (used to derive `device_id`; not sent) | SHA-256 hex digest of that session id |
 | Streamable HTTP, stateless, W3C `traceparent` propagated | `trace` | The 32-hex trace id | `no-session` |
 | Streamable HTTP, stateless, no trace context | `anonymous` | Random UUID per request | `no-session` |
 
@@ -180,7 +182,7 @@ properties:
 
 | Property | Type | Present | Value |
 | -- | -- | -- | -- |
-| `[MCP] Session ID` | string | always | The protocol session id when the anchor is a session id; the literal `no-session` otherwise |
+| `[MCP] Session ID` | string | always | Lowercase hex SHA-256 of the session id when the anchor is a session id; the literal `no-session` otherwise. The transport's session id is not sent |
 | `[MCP] Client Name` | string | always | MCP client name from the per-request resolver, namespaced/legacy `_meta`, or handshake; `unknown` when unavailable |
 | `[MCP] Client Version` | string | when known | MCP client version, same sources as the name |
 | `[MCP] Client Name Source` | string | always | Origin of the raw name: `host`, `oauth` (explicitly tagged), `request-metadata`, `handshake`, or `none` |
@@ -328,7 +330,7 @@ handler may enrich `ctx.tool.extra` mid-call and the values land on this event.
   "device_id": "1c6afb4c-6ba7-5f5d-9c2e-6a1f8d1f2ab3",
   "groups": { "org id": "456" },
   "event_properties": {
-    "[MCP] Session ID": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "[MCP] Session ID": "c7aa09cd25da8b6ab686f96da282d29ce9a7a2a0d7c27e1e359eb2cac6fbfaaf",
     "[MCP] Client Name": "cursor",
     "[MCP] Client Name Source": "request-metadata",
     "[MCP] Client Family": "cursor",
