@@ -109,6 +109,28 @@ class TestRedactPiiPatterns:
             "addr [ip_address] is compressed"
         )
 
+    def test_redacts_card_ssn_and_ipv4_written_against_non_ascii_letters(self) -> None:
+        # These scripts write a number directly against a letter. Python's
+        # Unicode word boundary does not split that pair.
+        letters = ("联", "あ", "번", "н")
+        samples = (
+            ("4111111111111111", "[credit_card]"),
+            ("123-45-6789", "[ssn]"),
+            ("123 45 6789", "[ssn]"),
+            ("192.168.0.1", "[ip_address]"),
+        )
+        for letter in letters:
+            for number, token in samples:
+                assert redact_pii_patterns(f"{letter}{number}{letter}") == (
+                    f"{letter}{token}{letter}"
+                )
+
+    def test_leaves_card_ssn_and_ipv4_inside_an_ascii_identifier(self) -> None:
+        assert redact_pii_patterns("id4111111111111111x") == "id4111111111111111x"
+        assert redact_pii_patterns("id123-45-6789x") == "id123-45-6789x"
+        assert redact_pii_patterns("id123 45 6789x") == "id123 45 6789x"
+        assert redact_pii_patterns("id192.168.0.1x") == "id192.168.0.1x"
+
     def test_does_not_treat_scope_resolution_operators_as_ipv6(self) -> None:
         assert redact_pii_patterns("std::vector and a[::2]") == "std::vector and a[::2]"
 

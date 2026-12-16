@@ -10,8 +10,8 @@ modes, the 100k text cap, and ``toTextSafe``.
 
 Stdlib ``re`` has no ``\\p{Script=...}``. The email letter class approximates
 Latin, Greek, and Cyrillic with Unicode ranges. Python ``\\w`` and ``\\b`` are
-Unicode, so the phone boundaries use an ASCII word class to match Node's
-non-unicode ``\\w`` / ``\\b``.
+Unicode, so the phone, card, SSN, and IPv4 boundaries use an ASCII word class
+to match Node's non-unicode ``\\w`` / ``\\b``.
 
 ``PrivacyConfig`` is taxonomy-free (``redact_text`` / ``redact_value``). The
 MCP emit seam decides which fields are redacted. Base64-image replacement
@@ -72,10 +72,15 @@ _EMAIL_RE = re.compile(
 _PHONE_RE = re.compile(
     r"(?<![A-Za-z0-9_])\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}(?![A-Za-z0-9_])"
 )
-_CREDIT_CARD_RE = re.compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b")
-_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
-_SSN_SPACE_RE = re.compile(r"\b\d{3} \d{2} \d{4}\b")
-_IPV4_RE = re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
+# ASCII lookarounds, not `\b`. Python `\b` is Unicode, so it does not split a
+# non-ASCII letter from a digit. `re.ASCII` would also narrow `\s` in the
+# card pattern.
+_CREDIT_CARD_RE = re.compile(r"(?<![A-Za-z0-9_])(?:\d{4}[-\s]?){3}\d{4}(?![A-Za-z0-9_])")
+_SSN_RE = re.compile(r"(?<![A-Za-z0-9_])\d{3}-\d{2}-\d{4}(?![A-Za-z0-9_])")
+_SSN_SPACE_RE = re.compile(r"(?<![A-Za-z0-9_])\d{3} \d{2} \d{4}(?![A-Za-z0-9_])")
+_IPV4_RE = re.compile(
+    r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"
+)
 # URL-bracket form first so `http://[::1]:8080` keeps a single pair of
 # brackets. A bare candidate is everything else made of hex and colons.
 # `::` compression is validated separately so `2001:db8::` and
