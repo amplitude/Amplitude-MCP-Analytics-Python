@@ -137,6 +137,16 @@ class TestPrivacy:
             MCPAnalyticsConfig(custom_redaction_patterns=["("])
 
 
+class TestIncludeValidationMessage:
+    def test_defaults_to_false_and_ignores_a_non_bool(self) -> None:
+        assert MCPAnalyticsConfig().include_validation_message is False
+        assert MCPAnalyticsConfig(include_validation_message=True).include_validation_message is True
+        assert (
+            MCPAnalyticsConfig(include_validation_message="yes").include_validation_message  # type: ignore[arg-type]
+            is False
+        )
+
+
 class TestEmitAnonymousEvent:
     def test_defaults_to_false(self) -> None:
         # Node checks both `new MCPAnalyticsConfig()` and `({})`; Python has a

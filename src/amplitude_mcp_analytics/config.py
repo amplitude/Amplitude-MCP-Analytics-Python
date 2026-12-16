@@ -52,9 +52,12 @@ ErrorMessageSanitizer = Callable[[str], str | None]
 
 Receives the message the SDK would otherwise send — for an in-band ``isError``
 tool result that is the result's own text, which is caller- or end-user-derived
-and may carry personal data the server author never chose to send. Return a
-replacement string, or ``None`` to omit the property entirely
-(``[MCP] Error Code`` and ``[MCP] Error Type`` are unaffected either way).
+and may carry personal data the server author never chose to send. For a
+``schema_validation`` or ``unrecognized`` rejection it is the fixed sentence
+unless ``include_validation_message`` is on, in which case it is the MCP SDK's
+validation text. Return a replacement string, or ``None`` to omit the property
+entirely (``[MCP] Error Code`` and ``[MCP] Error Type`` are unaffected either
+way).
 
 Applied to every event that carries the property: ``[MCP] Tools Listed``,
 ``[MCP] Tool Call Response``, and ``[MCP] Tool Call Rejected``. The same
@@ -195,6 +198,7 @@ class MCPAnalyticsConfig:
         autocapture: bool | AutocaptureConfig | None = None,
         emit_anonymous_event: bool = False,
         sanitize_error_message: ErrorMessageSanitizer | None = None,
+        include_validation_message: bool = False,
         sanitize_rationale: RationaleSanitizer | None = None,
         redact_pii: bool = True,
         custom_redaction_patterns: Sequence[str | Mapping[str, str]] | None = None,
@@ -220,6 +224,15 @@ class MCPAnalyticsConfig:
         self.sanitize_error_message = (
             sanitize_error_message if callable(sanitize_error_message) else None
         )
+        #: When true, ``schema_validation`` and ``unrecognized`` rejections
+        #: copy the MCP SDK's validation text into ``[MCP] Error Message``.
+        #: That text can quote the rejected arguments, including keys listed
+        #: in ``param_capture`` ``never`` / ``never_keys`` (those lists apply
+        #: only once a tool callback runs). Default false: those reasons emit
+        #: a fixed sentence with no caller-supplied text. Either value still
+        #: passes through ``sanitize_error_message`` and built-in redaction.
+        #: Only an exact ``True`` turns this on.
+        self.include_validation_message = include_validation_message is True
         #: Rewrite or drop ``[MCP] Rationale`` before it is emitted. Left
         #: ``None``, the host-supplied rationale is still passed through
         #: built-in PII redaction.

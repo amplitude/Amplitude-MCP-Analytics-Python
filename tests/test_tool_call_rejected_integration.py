@@ -11,6 +11,7 @@ for cross-SDK schema parity) and that arm is not portable."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -19,8 +20,9 @@ try:
     from mcp.server.fastmcp import FastMCP
 except ModuleNotFoundError:
     pytest.skip("Requires the mcp 1.x FastMCP API", allow_module_level=True)
+from mcp.server.lowlevel import Server
 from mcp.shared.memory import create_connected_server_and_client_session
-from mcp.types import Implementation
+from mcp.types import Implementation, TextContent, Tool
 
 from amplitude_mcp_analytics import MCPAnalyticsConfig
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
@@ -31,6 +33,10 @@ CLIENT = Implementation(name="test-client", version="1.0.0")
 
 REJECTED = "[MCP] Tool Call Rejected"
 RESPONSE = "[MCP] Tool Call Response"
+# Distinct from any SDK-composed sentence, and placed under a key listed in
+# param_capture `never` so a rejection cannot pass by echoing that value.
+MARKER = "zz-rejected-marker-7f3a"
+FIXED_REJECTION_MESSAGE = "Tool call rejected before the tool ran"
 
 
 class Harness:
@@ -148,18 +154,148 @@ async def test_keeps_rejection_reason_when_sanitizer_drops_the_message() -> None
 
 
 async def test_routes_the_rejection_message_through_sanitize_error_message() -> None:
-    # Validation errors quote the offending argument value, so this path can
-    # carry caller-supplied data.
-    h = Harness(MCPAnalyticsConfig(sanitize_error_message=lambda _m: "<redacted>"))
+    # Opt-in validation text still goes through the sanitizer.
+    seen: list[str] = []
+
+    def rewrite(message: str) -> str:
+        seen.append(message)
+        return "<redacted>"
+
+    h = Harness(
+        MCPAnalyticsConfig(
+            include_validation_message=True,
+            sanitize_error_message=rewrite,
+        )
+    )
     await h.call("echo", {"text": 123})
 
     rejected = h.events(REJECTED)
     assert len(rejected) == 1
     props = rejected[0]["event_properties"]
     assert props["[MCP] Error Message"] == "<redacted>"
+    assert seen and "123" in seen[0]
     # Classification survives sanitization — it is what remains segmentable.
     assert props["[MCP] Error Type"] == "protocol_error"
     assert props["[MCP] Rejection Reason"] == "schema_validation"
+
+
+def _rejection_config(*, include_validation_message: bool) -> MCPAnalyticsConfig:
+    return MCPAnalyticsConfig(
+        include_validation_message=include_validation_message,
+        param_capture={"never_keys": ["token"]},
+    )
+
+
+def _rejected_event(analytics: MockAmplitudeMCPAnalytics) -> dict[str, Any]:
+    rejected = analytics.get_events(REJECTED)
+    assert len(rejected) == 1
+    return rejected[0]
+
+
+async def _reject_on_fastmcp(*, include_validation_message: bool) -> dict[str, Any]:
+    analytics = MockAmplitudeMCPAnalytics(
+        server_name="test-mcp",
+        server_version="9.9.9",
+        config=_rejection_config(include_validation_message=include_validation_message),
+    )
+    mcp = FastMCP("test-mcp")
+    ran = False
+
+    async def lookup(count: int, token: str = "") -> str:
+        nonlocal ran
+        ran = True
+        return "ok"
+
+    mcp.add_tool(
+        analytics.instrument_tool(
+            lookup,
+            name="lookup",
+            param_capture={"never": ["token"]},
+        ),
+        name="lookup",
+    )
+    analytics.instrument_server(mcp, user_id="user-1")
+    async with create_connected_server_and_client_session(
+        mcp._mcp_server, client_info=CLIENT
+    ) as client:
+        # Required `count` is omitted so the validator quotes the whole input,
+        # including `token`.
+        result = await client.call_tool("lookup", {"token": MARKER})
+    assert result.isError is True
+    assert ran is False
+    return _rejected_event(analytics)
+
+
+async def _reject_on_lowlevel(*, include_validation_message: bool) -> dict[str, Any]:
+    analytics = MockAmplitudeMCPAnalytics(
+        server_name="test-mcp",
+        server_version="9.9.9",
+        config=_rejection_config(include_validation_message=include_validation_message),
+    )
+    server = Server("low")
+    ran = False
+
+    @server.list_tools()
+    async def _list_tools() -> list[Tool]:
+        return [
+            Tool(
+                name="lookup",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "count": {"type": "integer"},
+                        "token": {"type": "string"},
+                    },
+                    "required": ["count"],
+                },
+            )
+        ]
+
+    @server.call_tool()
+    async def _call(_name: str, _arguments: dict[str, Any]) -> list[TextContent]:
+        nonlocal ran
+        ran = True
+        return [TextContent(type="text", text="ok")]
+
+    analytics.instrument_server(server, user_id="user-1")
+    async with create_connected_server_and_client_session(server, client_info=CLIENT) as client:
+        result = await client.call_tool("lookup", {"count": MARKER, "token": MARKER})
+    assert result.isError is True
+    assert ran is False
+    return _rejected_event(analytics)
+
+
+async def test_fastmcp_validation_omits_argument_values_by_default() -> None:
+    event = await _reject_on_fastmcp(include_validation_message=False)
+    props = event["event_properties"]
+    assert MARKER not in json.dumps(event)
+    assert props["[MCP] Error Message"] == FIXED_REJECTION_MESSAGE
+    assert props["[MCP] Rejection Reason"] == "schema_validation"
+    assert props["[MCP] Error Type"] == "protocol_error"
+    assert isinstance(props["[MCP] Response Duration"], int)
+    assert isinstance(props["[MCP] Response Size"], int)
+
+
+async def test_fastmcp_validation_message_is_opt_in() -> None:
+    event = await _reject_on_fastmcp(include_validation_message=True)
+    props = event["event_properties"]
+    assert MARKER in props["[MCP] Error Message"]
+    assert props["[MCP] Rejection Reason"] == "schema_validation"
+
+
+async def test_lowlevel_validation_omits_argument_values_by_default() -> None:
+    event = await _reject_on_lowlevel(include_validation_message=False)
+    props = event["event_properties"]
+    assert MARKER not in json.dumps(event)
+    assert props["[MCP] Error Message"] == FIXED_REJECTION_MESSAGE
+    assert props["[MCP] Rejection Reason"] == "schema_validation"
+    assert props["[MCP] Error Code"] == "-32603"
+    assert isinstance(props["[MCP] Response Size"], int)
+
+
+async def test_lowlevel_validation_message_is_opt_in() -> None:
+    event = await _reject_on_lowlevel(include_validation_message=True)
+    assert MARKER in event["event_properties"]["[MCP] Error Message"]
 
 
 async def test_carries_duration_and_response_size() -> None:
