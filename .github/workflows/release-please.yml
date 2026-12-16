@@ -7,10 +7,12 @@ name: release-please
 #
 # ---------------------------------------------------------------------------
 # INFRA MUST PROVISION THE FOLLOWING — NOTHING HERE IS SELF-CONFIGURING.
-# Until all three exist, both jobs below fail (they do not silently no-op):
+# Until all three exist, the release-please and publish jobs fail (they do
+# not silently no-op). The build job does not use the environment:
 #
 #   1. A GitHub Actions environment named `pypi-release` on
-#      amplitude/Amplitude-MCP-Analytics-Python. Both jobs run in it. It must
+#      amplitude/Amplitude-MCP-Analytics-Python. The release-please and
+#      publish jobs run in it. The build job does not. The environment must
 #      NOT carry a required-reviewer protection rule unless a human approving
 #      every push to main is intended — the rule gates the `release-please`
 #      job too, not just publishing.
@@ -98,7 +100,7 @@ jobs:
 
       - name: Install uv
         if: steps.release.outputs.prs_created == 'true'
-        run: python3 -m pip install --quiet uv
+        run: python3 -m pip install --require-hashes -r .github/requirements/uv.txt
 
       - name: Update the Release PR lockfile
         if: steps.release.outputs.prs_created == 'true'
@@ -122,21 +124,20 @@ jobs:
           git commit -m "chore: update uv lockfile"
           git push origin "HEAD:${RELEASE_BRANCH}"
 
-  publish:
-    name: Publish to PyPI
+  build:
+    name: Build the package
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      # OIDC token for PyPI Trusted Publishing (`uv publish`).
-      id-token: write
+      # actions/upload-artifact writes through the Actions API.
+      actions: write
     needs: release-please
-    # Automatic uploads require release-please's trusted output. Maintainers
+    # Automatic builds require release-please's trusted output. Maintainers
     # can also retry an interrupted upload by explicitly dispatching a tag;
-    # the checkout and package version are validated below before publishing.
+    # the checkout and package version are validated below before building.
     if: >-
       needs.release-please.outputs.releases_created == 'true' ||
       github.event_name == 'workflow_dispatch'
-    environment: pypi-release
     steps:
       - name: Validate the manual release tag input
         if: github.event_name == 'workflow_dispatch'
@@ -177,9 +178,17 @@ jobs:
           fi
 
       # uv is installed from PyPI via the runner's Python (no third-party setup
-      # action), the same way test.yml does it.
+      # action). A tag cut before the requirements file existed does not
+      # contain it, so recovery reads the file from the workflow's own ref.
       - name: Install uv
-        run: python3 -m pip install --quiet uv
+        run: |
+          requirements=".github/requirements/uv.txt"
+          if [[ ! -f "${requirements}" ]]; then
+            git fetch --depth=1 origin "${GITHUB_REF_NAME}"
+            git show "origin/${GITHUB_REF_NAME}:${requirements}" > "${RUNNER_TEMP}/uv-requirements.txt"
+            requirements="${RUNNER_TEMP}/uv-requirements.txt"
+          fi
+          python3 -m pip install --require-hashes -r "${requirements}"
 
       - name: Install dependencies
         run: uv sync --locked
@@ -194,7 +203,52 @@ jobs:
         run: uv run pytest --cov=amplitude_mcp_analytics -q
 
       - name: Build the package
-        run: uv build
+        run: |
+          constraints=".github/requirements/build-constraints.txt"
+          if [[ ! -f "${constraints}" ]]; then
+            git fetch --depth=1 origin "${GITHUB_REF_NAME}"
+            git show "origin/${GITHUB_REF_NAME}:${constraints}" > "${RUNNER_TEMP}/build-constraints.txt"
+            constraints="${RUNNER_TEMP}/build-constraints.txt"
+          fi
+          uv build --build-constraints "${constraints}" --require-hashes
+
+      - name: Upload the built distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # OIDC token for PyPI Trusted Publishing (`uv publish`).
+      id-token: write
+      # actions/download-artifact reads through the Actions API.
+      actions: read
+    needs: [release-please, build]
+    if: >-
+      needs.release-please.outputs.releases_created == 'true' ||
+      github.event_name == 'workflow_dispatch'
+    environment: pypi-release
+    steps:
+      - name: Checkout the uv requirements
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/requirements/uv.txt
+          sparse-checkout-cone-mode: false
+
+      - name: Download the built distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Install uv
+        run: python3 -m pip install --require-hashes -r .github/requirements/uv.txt
 
       # Authenticates to PyPI via OIDC Trusted Publishing: `always` makes uv
       # exchange the workflow's id-token for a short-lived PyPI token and fail
@@ -203,7 +257,7 @@ jobs:
       # default `automatic` would. No UV_PUBLISH_TOKEN / PYPI_TOKEN exists.
       #
       # uv also uploads PEP 740 attestations for the wheel and sdist by
-      # default under trusted publishing.
+      # default under trusted publishing. `uv publish` uploads `dist/*`.
       #
       # pypa/gh-action-pypi-publish would do the same thing, but the org's
       # CI-pinning policy restricts third-party `uses:` lines and uv is already

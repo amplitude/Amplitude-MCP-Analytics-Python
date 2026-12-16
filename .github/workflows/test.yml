@@ -22,7 +22,7 @@ jobs:
       # uv is installed from PyPI via the runner's Python (no third-party
       # setup action); uv then provisions the matrix interpreter itself.
       - name: Install uv
-        run: python3 -m pip install --quiet uv
+        run: python3 -m pip install --require-hashes -r .github/requirements/uv.txt
 
       - name: Install dependencies
         run: uv sync --locked --python ${{ matrix.python-version }}
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install uv
-        run: python3 -m pip install --quiet uv
+        run: python3 -m pip install --require-hashes -r .github/requirements/uv.txt
 
       - name: Install dependencies
         run: uv sync --locked
@@ -78,7 +78,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install uv
-        run: python3 -m pip install --quiet uv
+        run: python3 -m pip install --require-hashes -r .github/requirements/uv.txt
 
       - name: Ruff
         run: uv run --locked ruff check src tests
