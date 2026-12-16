@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import threading
 from importlib.metadata import version
 from types import SimpleNamespace
@@ -480,3 +481,50 @@ async def test_tool_failures_are_responses_not_rejections(decorated: bool) -> No
     assert len(responses) == int(decorated)
     if decorated:
         assert responses[0]["event_properties"]["[MCP] Is Error"] is True
+
+
+MARKER = "zz-rejected-marker-7f3a"
+FIXED_REJECTION_MESSAGE = "Tool call rejected before the tool ran"
+
+
+async def _reject_validation(*, include_validation_message: bool) -> dict[str, Any]:
+    a = analytics(
+        MCPAnalyticsConfig(
+            include_validation_message=include_validation_message,
+            param_capture={"never_keys": ["token"]},
+        )
+    )
+    server = MCPServer("server")
+    ran = False
+
+    @server.tool()
+    def lookup(count: int, token: str = "") -> str:
+        nonlocal ran
+        ran = True
+        return "ok"
+
+    a.instrument_server(server, user_id="user-1")
+    async with Client(server, mode="legacy") as client:
+        result = await client.call_tool("lookup", {"token": MARKER})
+    assert result.is_error
+    assert ran is False
+    rejected = a.get_events(REJECTED)
+    assert len(rejected) == 1
+    return rejected[0]
+
+
+async def test_validation_omits_argument_values_by_default() -> None:
+    event = await _reject_validation(include_validation_message=False)
+    props = event["event_properties"]
+    assert MARKER not in json.dumps(event)
+    assert props["[MCP] Error Message"] == FIXED_REJECTION_MESSAGE
+    assert props["[MCP] Rejection Reason"] == "schema_validation"
+    assert props["[MCP] Error Type"] == "protocol_error"
+    assert isinstance(props["[MCP] Response Duration"], int)
+
+
+async def test_validation_message_is_opt_in() -> None:
+    event = await _reject_validation(include_validation_message=True)
+    props = event["event_properties"]
+    assert MARKER in props["[MCP] Error Message"]
+    assert props["[MCP] Rejection Reason"] == "schema_validation"

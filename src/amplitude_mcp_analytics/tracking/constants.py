@@ -15,6 +15,7 @@ __all__ = [
     "TOOLS_LISTED",
     "TOOL_CALL_REJECTED",
     "TOOL_CALL_RESPONSE",
+    "ERROR_MESSAGE_MAX",
     "TOOL_NAMES_MAX",
     "UNKNOWN",
 ]
@@ -35,6 +36,11 @@ TOOL_CALL_REJECTED = "[MCP] Tool Call Rejected"
 #: unvalidated names (typos, hallucinations, scanner junk), so the value is
 #: capped to keep property payloads bounded.
 ATTEMPTED_TOOL_NAME_MAX = 200
+
+#: Upper bound on ``[MCP] Error Message`` after sanitization and redaction.
+#: A sanitizer or redaction replacement that lengthens the text is sliced
+#: back to this many characters.
+ERROR_MESSAGE_MAX = 500
 
 #: Default server connection / capability events. Sessionless Streamable HTTP
 #: still emits initialization when its real handshake succeeds, but no ended

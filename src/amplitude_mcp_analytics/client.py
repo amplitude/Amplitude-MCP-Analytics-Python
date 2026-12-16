@@ -82,6 +82,8 @@ from .utils.logger import get_logger
 
 __all__ = ["AmplitudeMCPAnalytics"]
 
+_FIXED_REJECTION_MESSAGE = "Tool call rejected before the tool ran"
+
 # Marks a server whose `run` we've already wrapped, to stay idempotent. Holds a
 # weakref to the instrumenting client (never a strong one — the marker must not
 # keep a client alive) so a second call can tell "same client, no-op" from
@@ -758,6 +760,16 @@ class AmplitudeMCPAnalytics:
                     }
                 )
 
+            # schema_validation and unrecognized both carry the MCP SDK's
+            # validation text, which can quote the arguments. The fixed
+            # sentence does not. Response size above still uses the original
+            # result (or the original message, when reconstructing a raise).
+            error_message = rejection.message
+            if rejection.reason in ("schema_validation", "unrecognized") and (
+                not self.config.include_validation_message
+            ):
+                error_message = _FIXED_REJECTION_MESSAGE
+
             emit_tool_call_rejected(
                 self._amplitude,
                 ctx,
@@ -766,7 +778,7 @@ class AmplitudeMCPAnalytics:
                 # shape, so this is the only thing that separates them once
                 # sanitize_error_message has had a say over the message.
                 rejection_reason=rejection.reason,
-                error_message=rejection.message,
+                error_message=error_message,
                 error_fingerprint=rejection.fingerprint,
                 # Pre-dispatch `tools/call` failures are JSON-RPC protocol
                 # errors, so the JSON-RPC code rides `[MCP] Error Code` —

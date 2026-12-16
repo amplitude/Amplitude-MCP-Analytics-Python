@@ -486,10 +486,24 @@ Custom events (below) are unaffected.
 Two properties carry text the SDK didn't compose, and each has a hook that
 rewrites or drops it before emission.
 
-`[MCP] Error Message` carries free text the SDK didn't compose — a failing tool's
-own message, or the MCP SDK's input-validation text, which quotes the rejected
-argument value. Either may contain end-user data. `sanitize_error_message` rewrites
-or drops it before emission, on every event that carries it:
+`[MCP] Error Message` carries free text. On `[MCP] Tool Call Response` and
+`[MCP] Tools Listed` that is the failing call's own message. On
+`[MCP] Tool Call Rejected`, `unknown_tool` and `disabled_tool` still use the
+MCP SDK's message (for example `Unknown tool: foo`). `schema_validation` and
+`unrecognized` use a fixed sentence the SDK writes — `Tool call rejected
+before the tool ran` — which contains no caller-supplied text.
+
+Set `include_validation_message=True` to send the MCP SDK's validation text
+instead. That text can quote the rejected arguments, including a key listed in
+`param_capture` `never` or `never_keys`. Those lists apply only to calls that
+reach a tool, so they do not cover a rejected call. The value still passes
+through `sanitize_error_message` and built-in redaction.
+
+Every `[MCP] Error Message` is capped at 500 characters after that redaction,
+including when a sanitizer or replacement lengthens the text.
+
+`sanitize_error_message` rewrites or drops the property before emission, on
+every event that carries it:
 
 ```python
 import os
@@ -569,8 +583,12 @@ entirely a base64-encoded image is replaced with `[base64 image redacted]`.
 Identity and dimension fields are never redacted — user id, device id,
 group, session id, server and tool names, error type, and the rest of the
 reserved `[MCP] ` properties other than rationale and error message. Redacting
-those would corrupt attribution. Raw tool arguments are not sent at all; see
-[Tool parameter capture](#tool-parameter-capture).
+those would corrupt attribution. Raw tool arguments are not copied onto
+tool-call events; see [Tool parameter capture](#tool-parameter-capture). They
+can still appear inside `[MCP] Error Message` when `include_validation_message`
+is on, because a rejected call never reaches parameter capture. With that
+option left off, `schema_validation` and `unrecognized` rejections do not
+include the validation text.
 
 ```python
 import os
