@@ -24,10 +24,14 @@ an already-merged Release PR.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
@@ -91,6 +95,55 @@ def uses_lines() -> list[str]:
 def uncommented_lines() -> list[str]:
     lines = WORKFLOW_PATH.read_text().splitlines()
     return [line for line in lines if not line.strip().startswith("#")]
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _init_repo(path: Path) -> None:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-b", "main", str(path)], check=True, capture_output=True)
+
+
+def _commit(repo: Path, version: str, message: str) -> None:
+    # The comment keeps two commits with the same version distinct. tomllib
+    # ignores it, so the workflow script still reads `project.version`.
+    (repo / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n# {message}\n')
+    _git(repo, "add", "pyproject.toml")
+    _git(
+        repo,
+        "-c",
+        "user.email=release-test@example.com",
+        "-c",
+        "user.name=Release Test",
+        "commit",
+        "-m",
+        message,
+    )
+
+
+def _run_manual_release_checkout(repo: Path, release_tag: str) -> subprocess.CompletedProcess[str]:
+    script = next(
+        step["run"]
+        for step in steps("publish")
+        if step.get("name") == "Validate the manual release checkout"
+    )
+    env = os.environ.copy()
+    env["RELEASE_TAG"] = release_tag
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
 
 
 def config() -> dict[str, Any]:
@@ -242,8 +295,41 @@ class TestPublishGatesAndTooling:
 
         assert validate_checkout["if"] == "github.event_name == 'workflow_dispatch'"
         assert validate_checkout["env"] == {"RELEASE_TAG": "${{ inputs.release_tag }}"}
-        for check in ("refs/tags/", "git rev-parse HEAD", "pyproject.toml", "PACKAGE_VERSION"):
+        for check in (
+            "refs/tags/",
+            "git rev-parse HEAD",
+            "merge-base --is-ancestor",
+            "origin/main",
+            "pyproject.toml",
+            "PACKAGE_VERSION",
+        ):
             assert check in validate_checkout["run"]
+
+    @pytest.mark.skipif(
+        sys.version_info < (3, 11),
+        reason="the checkout script imports tomllib, which test.yml also runs on Python 3.10",
+    )
+    def test_manual_release_checkout_requires_the_tag_to_be_on_main(self, tmp_path: Path) -> None:
+        on_main = tmp_path / "on-main"
+        _init_repo(on_main)
+        _commit(on_main, "0.3.0", "release")
+        _git(on_main, "tag", "v0.3.0")
+        _commit(on_main, "0.3.1", "later")
+        _git(on_main, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(on_main, "checkout", "--detach", "v0.3.0")
+        passed = _run_manual_release_checkout(on_main, "v0.3.0")
+        assert passed.returncode == 0, passed.stderr
+
+        off_main = tmp_path / "off-main"
+        _init_repo(off_main)
+        _commit(off_main, "0.3.0", "main")
+        _git(off_main, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(off_main, "checkout", "-b", "unmerged")
+        _commit(off_main, "0.3.0", "unreviewed")
+        _git(off_main, "tag", "v0.3.0")
+        failed = _run_manual_release_checkout(off_main, "v0.3.0")
+        assert failed.returncode != 0
+        assert "is not on main" in failed.stdout + failed.stderr
 
     def test_the_checks_run_before_the_upload(self) -> None:
         scripts = run_scripts("publish")
