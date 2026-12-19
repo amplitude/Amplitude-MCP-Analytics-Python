@@ -129,8 +129,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      # actions/upload-artifact writes through the Actions API.
-      actions: write
     needs: release-please
     # Automatic builds require release-please's trusted output. Maintainers
     # can also retry an interrupted upload by explicitly dispatching a tag;
@@ -179,13 +177,15 @@ jobs:
 
       # uv is installed from PyPI via the runner's Python (no third-party setup
       # action). A tag cut before the requirements file existed does not
-      # contain it, so recovery reads the file from the workflow's own ref.
+      # contain it, so recovery reads the file from the workflow's commit.
       - name: Install uv
+        env:
+          WORKFLOW_SHA: ${{ github.sha }}
         run: |
           requirements=".github/requirements/uv.txt"
           if [[ ! -f "${requirements}" ]]; then
-            git fetch --depth=1 origin "${GITHUB_REF_NAME}"
-            git show "origin/${GITHUB_REF_NAME}:${requirements}" > "${RUNNER_TEMP}/uv-requirements.txt"
+            git fetch --depth=1 origin "${WORKFLOW_SHA}"
+            git show "${WORKFLOW_SHA}:${requirements}" > "${RUNNER_TEMP}/uv-requirements.txt"
             requirements="${RUNNER_TEMP}/uv-requirements.txt"
           fi
           python3 -m pip install --require-hashes -r "${requirements}"
@@ -203,11 +203,13 @@ jobs:
         run: uv run pytest --cov=amplitude_mcp_analytics -q
 
       - name: Build the package
+        env:
+          WORKFLOW_SHA: ${{ github.sha }}
         run: |
           constraints=".github/requirements/build-constraints.txt"
           if [[ ! -f "${constraints}" ]]; then
-            git fetch --depth=1 origin "${GITHUB_REF_NAME}"
-            git show "origin/${GITHUB_REF_NAME}:${constraints}" > "${RUNNER_TEMP}/build-constraints.txt"
+            git fetch --depth=1 origin "${WORKFLOW_SHA}"
+            git show "${WORKFLOW_SHA}:${constraints}" > "${RUNNER_TEMP}/build-constraints.txt"
             constraints="${RUNNER_TEMP}/build-constraints.txt"
           fi
           uv build --build-constraints "${constraints}" --require-hashes
@@ -226,8 +228,6 @@ jobs:
       contents: read
       # OIDC token for PyPI Trusted Publishing (`uv publish`).
       id-token: write
-      # actions/download-artifact reads through the Actions API.
-      actions: read
     needs: [release-please, build]
     if: >-
       needs.release-please.outputs.releases_created == 'true' ||
