@@ -94,8 +94,9 @@ already-created release whose PyPI upload did not complete.
    `.release-please-manifest.json`. Further merges to `main` keep amending the
    same PR, so it always describes the next release.
 3. **Merging the Release PR publishes.** release-please tags `v<version>` and
-   creates the GitHub release; the `publish` job then re-runs `pyright` and the
-   test suite, `uv build`s the wheel and sdist, and uploads them to PyPI.
+   creates the GitHub release. The `build` job re-runs `pyright` and the test
+   suite, builds the wheel and sdist, and uploads those files as a workflow
+   artifact. The `publish` job downloads that artifact and uploads it to PyPI.
 
 Practical notes:
 
@@ -118,10 +119,12 @@ Practical notes:
   release-please created the tag and GitHub release but the publish job did not
   complete, run the `release-please` workflow from `main` and provide the
   existing `vX.Y.Z` tag. The workflow checks out that exact tag, verifies it
-  matches the package version, and runs the normal checks, build, and trusted
-  upload. Do not rerun the original failed workflow: GitHub reruns use its
-  original workflow revision, and release-please will not create the same
-  release twice. From the command line, run
+  matches the package version, rebuilds the distributions, and uploads them
+  with trusted publishing. A tag created before the pinned uv and build-backend
+  files existed still reads those files from the workflow's commit. Do not
+  rerun the original failed workflow: GitHub reruns use its original workflow
+  revision, and release-please will not create the same release twice. From
+  the command line, run
   `gh workflow run release-please.yml --ref main -f release_tag=v0.3.0`,
   replacing `v0.3.0` with the release that needs recovery.
 - The package is pre-1.0, so release-please's defaults apply: `feat:` bumps the

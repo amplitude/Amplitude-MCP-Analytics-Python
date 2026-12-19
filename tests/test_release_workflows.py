@@ -25,9 +25,11 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
@@ -49,6 +51,8 @@ EXPECTED_SECRETS = {"AMPLITUDE_DEV_EXP_APP_ID", "AMPLITUDE_DEV_EXP_PRIVATE_KEY"}
 
 EXPECTED_PINS = {
     "actions/create-github-app-token": "df432ceedc7162793a195dd1713ff69aefc7379e",
+    "actions/download-artifact": "9000827ccba6bdab643e8b6fd33ac0654aef8333",
+    "actions/upload-artifact": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
     "googleapis/release-please-action": "16a9c90856f42705d54a6fda1823352bdc62cf38",
 }
 
@@ -82,6 +86,23 @@ def steps(job: str) -> list[dict[str, Any]]:
 
 def run_scripts(job: str) -> list[str]:
     return [str(step.get("run", "")) for step in steps(job)]
+
+
+def _pip_installs_use_hashes(script: str) -> bool:
+    for line in script.replace("\\\n", "").splitlines():
+        tokens = shlex.shlex(line, posix=True, punctuation_chars=";&|")
+        tokens.whitespace_split = True
+        command: list[str] = []
+        for token in [*tokens, ";"]:
+            if token and all(char in ";&|" for char in token):
+                if ("pip", "install") in zip(command, command[1:], strict=False) and (
+                    "--require-hashes" not in command
+                ):
+                    return False
+                command.clear()
+            else:
+                command.append(token)
+    return True
 
 
 def uses_lines() -> list[str]:
@@ -147,11 +168,14 @@ class TestWorkflowShape:
     def test_runners_are_version_pinned(self) -> None:
         # `ubuntu-latest` silently rolls the publish environment under us.
         runners = [job["runs-on"] for job in jobs().values()]
-        assert runners == ["ubuntu-24.04", "ubuntu-24.04"]
+        assert runners == ["ubuntu-24.04", "ubuntu-24.04", "ubuntu-24.04"]
 
-    def test_both_jobs_run_in_the_release_environment(self) -> None:
-        # The App secrets and the PyPI Trusted Publisher are both scoped to it.
-        assert [job.get("environment") for job in jobs().values()] == [ENVIRONMENT] * 2
+    def test_release_and_publish_jobs_run_in_the_release_environment(self) -> None:
+        # The App secrets and the PyPI Trusted Publisher are scoped to it.
+        # The build job must not run there.
+        assert jobs()["release-please"].get("environment") == ENVIRONMENT
+        assert jobs()["publish"].get("environment") == ENVIRONMENT
+        assert "environment" not in jobs()["build"]
 
     def test_release_pr_updates_are_serialized(self) -> None:
         assert workflow()["concurrency"] == {
@@ -166,6 +190,7 @@ class TestWorkflowShape:
             "pull-requests": "write",
             "issues": "write",
         }
+        assert jobs()["build"]["permissions"] == {"contents": "read"}
         assert jobs()["publish"]["permissions"] == {
             "contents": "read",
             "id-token": "write",
@@ -194,44 +219,45 @@ class TestPublishGate:
         assert outputs["releases_created"] == "${{ steps.release.outputs.releases_created }}"
 
     def test_publish_depends_on_release_please(self) -> None:
-        assert jobs()["publish"]["needs"] == "release-please"
+        assert jobs()["build"]["needs"] == "release-please"
+        assert jobs()["publish"]["needs"] == ["release-please", "build"]
 
     def test_publish_is_gated_on_releases_created(self) -> None:
         condition = str(jobs()["publish"]["if"]).strip()
         assert "needs.release-please.outputs.releases_created == 'true'" in condition
 
     def test_the_only_alternative_gate_is_manual_dispatch(self) -> None:
-        condition = str(jobs()["publish"]["if"]).strip()
-        assert condition == (
+        expected = (
             "needs.release-please.outputs.releases_created == 'true' || "
             "github.event_name == 'workflow_dispatch'"
         )
+        for name in ("build", "publish"):
+            assert str(jobs()[name]["if"]).strip() == expected
 
     def test_release_please_only_runs_for_pushes(self) -> None:
         guarded_steps = steps("release-please")[:2]
         assert all(step["if"] == "github.event_name == 'push'" for step in guarded_steps)
 
-    def test_only_two_jobs_exist(self) -> None:
-        # A third job would need its own gate; today there is nothing to miss.
-        assert list(jobs()) == ["release-please", "publish"]
+    def test_only_three_jobs_exist(self) -> None:
+        assert list(jobs()) == ["release-please", "build", "publish"]
 
 
 class TestPublishGatesAndTooling:
     def test_manual_publish_checks_out_and_validates_the_requested_tag(self) -> None:
-        publish_steps = steps("publish")
+        build_steps = steps("build")
         validate_input = next(
             step
-            for step in publish_steps
+            for step in build_steps
             if step.get("name") == "Validate the manual release tag input"
         )
-        checkout = next(step for step in publish_steps if step.get("name") == "Checkout the repository")
+        checkout = next(step for step in build_steps if step.get("name") == "Checkout the repository")
         validate_checkout = next(
             step
-            for step in publish_steps
+            for step in build_steps
             if step.get("name") == "Validate the manual release checkout"
         )
 
-        assert publish_steps.index(validate_input) < publish_steps.index(checkout)
+        assert build_steps.index(validate_input) < build_steps.index(checkout)
         assert validate_input["if"] == "github.event_name == 'workflow_dispatch'"
         assert validate_input["env"] == {"RELEASE_TAG": "${{ inputs.release_tag }}"}
         assert "^v[0-9]+" in validate_input["run"]
@@ -246,19 +272,65 @@ class TestPublishGatesAndTooling:
             assert check in validate_checkout["run"]
 
     def test_the_checks_run_before_the_upload(self) -> None:
-        scripts = run_scripts("publish")
+        build_scripts = run_scripts("build")
         index = {
-            name: next(i for i, script in enumerate(scripts) if name in script)
-            for name in ("pyright src", "pytest", "uv build", "uv publish")
+            name: next(i for i, script in enumerate(build_scripts) if name in script)
+            for name in ("pyright src", "pytest", "uv build")
         }
-        assert index["pyright src"] < index["uv publish"]
-        assert index["pytest"] < index["uv publish"]
-        assert index["uv build"] < index["uv publish"]
+        assert index["pyright src"] < index["pytest"] < index["uv build"]
+        assert any(
+            "--build-constraints" in script and "--require-hashes" in script
+            for script in build_scripts
+        )
+        publish_scripts = run_scripts("publish")
+        assert any("uv publish --trusted-publishing always" in script for script in publish_scripts)
+        assert "build" in jobs()["publish"]["needs"]
 
     def test_dependencies_come_from_a_current_lockfile(self) -> None:
-        scripts = run_scripts("publish")
+        scripts = run_scripts("build")
         assert any("uv sync --locked" in script for script in scripts)
         assert all("--frozen" not in script for script in scripts)
+
+    def test_credentialed_jobs_do_not_install_test_or_build(self) -> None:
+        for name, job in jobs().items():
+            permissions = job.get("permissions") or {}
+            if "environment" not in job and permissions.get("id-token") != "write":
+                continue
+            for step in job["steps"]:
+                script = str(step.get("run") or "")
+                code_lines = [
+                    line.strip()
+                    for line in script.splitlines()
+                    if line.strip() and not line.strip().startswith("#")
+                ]
+                for line in code_lines:
+                    for command in ("uv sync", "uv run", "uv build"):
+                        assert command not in line, f"{name} runs {command}"
+                assert _pip_installs_use_hashes(script), (
+                    f"{name} installs without --require-hashes"
+                )
+
+    @pytest.mark.parametrize("separator", ["\n", " && ", "; ", " || ", " | "])
+    def test_each_pip_install_must_use_hashes(self, separator: str) -> None:
+        hashed = "python3 -m pip install --require-hashes -r uv.txt"
+        assert _pip_installs_use_hashes(hashed + separator + hashed)
+        assert not _pip_installs_use_hashes(hashed + separator + "pip install uv")
+
+    def test_pip_install_check_handles_comments_and_line_continuations(self) -> None:
+        assert _pip_installs_use_hashes("")
+        assert _pip_installs_use_hashes("# pip install uv")
+        assert _pip_installs_use_hashes("pip install \\\n --require-hashes -r uv.txt")
+        assert not _pip_installs_use_hashes("pip install uv # --require-hashes")
+
+    @pytest.mark.parametrize(
+        ("step_name", "path_var"),
+        [("Install uv", "requirements"), ("Build the package", "constraints")],
+    )
+    def test_build_fallback_uses_the_run_start_sha(self, step_name: str, path_var: str) -> None:
+        step = next(step for step in steps("build") if step.get("name") == step_name)
+        assert step["env"] == {"WORKFLOW_SHA": "${{ github.sha }}"}
+        assert 'git fetch --depth=1 origin "${WORKFLOW_SHA}"' in step["run"]
+        assert f'git show "${{WORKFLOW_SHA}}:${{{path_var}}}"' in step["run"]
 
 
 class TestReleasePRLockfile:
