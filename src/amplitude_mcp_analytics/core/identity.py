@@ -16,6 +16,7 @@ Internal.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ __all__ = [
     "ServerIdentity",
     "anchor_device_id",
     "resolve_identity_from_chain",
+    "session_id_digest",
 ]
 
 _MIN_ID_LENGTH = 5
@@ -54,6 +56,16 @@ AMP_MCP_NAMESPACE = uuid.UUID("f08626eb-3a5c-4f3a-bec2-227ab3178022")
 def anchor_device_id(anchor_key: str) -> str:
     """Deterministic device id for an anchor key (``"{type}:{value}"``)."""
     return str(uuid.uuid5(AMP_MCP_NAMESPACE, anchor_key))
+
+
+def session_id_digest(session_id: str) -> str:
+    """Lowercase hex SHA-256 of a transport or host-managed session id.
+
+    ``[MCP] Session ID`` and the ``session-id:`` user id send this, not the
+    transport's value. ``device_id`` still hashes the raw anchor key. The Node
+    SDK hashes the same UTF-8 bytes.
+    """
+    return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -129,12 +141,15 @@ def resolve_identity_from_chain(
 
     # anchor-based identity
     if anchor.type != "anonymous":
-        anchor_key = f"{anchor.type}:{anchor.value}"
+        device_key = f"{anchor.type}:{anchor.value}"
+        user_value = (
+            session_id_digest(anchor.value) if anchor.type == "session-id" else anchor.value
+        )
         return ResolvedIdentity(
             identity=McpIdentity(
                 resolved_from="anchor",
-                user_id=anchor_key,
-                device_id=anchor_device_id(anchor_key),
+                user_id=f"{anchor.type}:{user_value}",
+                device_id=anchor_device_id(device_key),
             )
         )
 

@@ -20,6 +20,7 @@ from amplitude_mcp_analytics.context.types import (
     McpTenant,
     McpToolMeta,
 )
+from amplitude_mcp_analytics.core.identity import session_id_digest
 from amplitude_mcp_analytics.core.privacy import REDACTED_IMAGE_PLACEHOLDER
 from amplitude_mcp_analytics.exceptions import ConfigurationError
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
@@ -106,7 +107,8 @@ class TestPrivacyWiring:
         assert event["user_id"] == "admin@corp.com"
         assert event["groups"] == {"org id": "36958"}
         props = event["event_properties"]
-        assert props["[MCP] Session ID"] == "10.0.0.1"
+        assert props["[MCP] Session ID"] == session_id_digest("10.0.0.1")
+        assert props["[MCP] Session ID"] != "10.0.0.1"
         assert props["[MCP] Server Name"] == "my-server"
         assert props["[MCP] Tool Name"] == "user@example.com"
         assert props["[MCP] Error Type"] == "returned_error"
