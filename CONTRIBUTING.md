@@ -118,8 +118,9 @@ Practical notes:
 - **Recover an interrupted PyPI upload with a manual workflow run.** If
   release-please created the tag and GitHub release but the publish job did not
   complete, run the `release-please` workflow from `main` and provide the
-  existing `vX.Y.Z` tag. The workflow checks out that exact tag, verifies it
-  matches the package version, rebuilds the distributions, and uploads them
+  existing `vX.Y.Z` tag, which must point at a commit on `main`. The workflow
+  checks out that exact tag, verifies it is on `main` and matches the package
+  version, rebuilds the distributions, and uploads them
   with trusted publishing. A tag created before the pinned uv and build-backend
   files existed still reads those files from the workflow's commit. Do not
   rerun the original failed workflow: GitHub reruns use its original workflow
