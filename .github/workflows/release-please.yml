@@ -40,7 +40,8 @@ on:
     branches:
       - main
   # Recovery path for a release whose tag/GitHub release was created but whose
-  # PyPI upload did not complete. The selected tag is validated before build.
+  # PyPI upload did not complete. The selected tag must point at a commit on
+  # `main`, and it is validated before build.
   workflow_dispatch:
     inputs:
       release_tag:
@@ -166,6 +167,11 @@ jobs:
           HEAD_COMMIT="$(git rev-parse HEAD)"
           if [[ "${TAG_COMMIT}" != "${HEAD_COMMIT}" ]]; then
             echo "::error::Checkout does not match release tag ${RELEASE_TAG}"
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "${TAG_COMMIT}" origin/main; then
+            echo "::error::Release tag ${RELEASE_TAG} is not on main"
             exit 1
           fi
 

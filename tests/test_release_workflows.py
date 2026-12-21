@@ -24,8 +24,11 @@ an already-merged Release PR.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -331,6 +334,86 @@ class TestPublishGatesAndTooling:
         assert step["env"] == {"WORKFLOW_SHA": "${{ github.sha }}"}
         assert 'git fetch --depth=1 origin "${WORKFLOW_SHA}"' in step["run"]
         assert f'git show "${{WORKFLOW_SHA}}:${{{path_var}}}"' in step["run"]
+
+
+_GIT_ENV = {
+    **os.environ,
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=_GIT_ENV,
+    ).stdout.strip()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="the step's script uses tomllib")
+class TestManualReleaseCheckoutValidation:
+    """Runs the "Validate the manual release checkout" step in a scratch repo."""
+
+    TAG = "v0.3.0"
+
+    def _script(self) -> str:
+        return next(
+            step["run"]
+            for step in steps("build")
+            if step.get("name") == "Validate the manual release checkout"
+        )
+
+    def _repo(self, tmp_path: Path, *, tag_on_main: bool) -> Path:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        (repo / "pyproject.toml").write_text('[project]\nversion = "0.2.0"\n')
+        _git(repo, "add", "pyproject.toml")
+        _git(repo, "commit", "-q", "-m", "chore: initial")
+        if not tag_on_main:
+            _git(repo, "checkout", "-q", "-b", "unreviewed")
+        (repo / "pyproject.toml").write_text('[project]\nversion = "0.3.0"\n')
+        _git(repo, "commit", "-q", "-am", "chore(main): release 0.3.0")
+        _git(repo, "tag", self.TAG)
+        # actions/checkout with fetch-depth: 0 leaves origin/main as a
+        # remote-tracking ref and the tag checked out on a detached HEAD.
+        _git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        _git(repo, "checkout", "-q", "--detach", self.TAG)
+        return repo
+
+    def _run(self, repo: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+        # The step calls `python3`; point it at this interpreter, which has tomllib.
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "python3").symlink_to(sys.executable)
+        env = {
+            **_GIT_ENV,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "RELEASE_TAG": self.TAG,
+        }
+        return subprocess.run(
+            ["bash", "-e", "-c", self._script()],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_a_matching_tag_on_main_passes(self, tmp_path: Path) -> None:
+        result = self._run(self._repo(tmp_path, tag_on_main=True), tmp_path)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_a_matching_tag_off_main_fails(self, tmp_path: Path) -> None:
+        result = self._run(self._repo(tmp_path, tag_on_main=False), tmp_path)
+        assert result.returncode != 0
+        assert f"::error::Release tag {self.TAG} is not on main" in result.stdout
 
 
 class TestReleasePRLockfile:
