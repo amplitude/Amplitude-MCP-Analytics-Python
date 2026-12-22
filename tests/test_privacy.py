@@ -109,6 +109,51 @@ class TestRedactPiiPatterns:
             "addr [ip_address] is compressed"
         )
 
+    @pytest.mark.parametrize(
+        "card",
+        [
+            "4222222222222",
+            "4222 2222 2222 2",
+            "4222-2222-2222-2",
+            "378282246310005",
+            "3782 822463 10005",
+            "3782-822463-10005",
+            "4111111111111111",
+            "4111 1111 1111 1111",
+            "4111-1111-1111-1111",
+            "4111.1111.1111.1111",
+            "411 111 1111 111111",
+            "4000000000000000006",
+            "4000 0000 0000 0000 006",
+            "4000-0000-0000-0000-006",
+        ],
+    )
+    def test_redacts_luhn_valid_cards(self, card: str) -> None:
+        assert redact_pii_patterns(card) == "[credit_card]"
+
+    def test_redacts_the_longest_luhn_valid_prefix_ending_at_a_separator(self) -> None:
+        assert redact_pii_patterns("4111 1111 1111 1111 123") == "[credit_card] 123"
+        assert redact_pii_patterns("4111-1111-1111-1111-3.23") == "[credit_card].23"
+
+    @pytest.mark.parametrize(
+        "number",
+        [
+            "4111 1111 1111 1112",
+            "4111111111111112",
+            "4111111111111111123",
+            "40000000000000000060",
+            "account4111111111111111",
+            "4111111111111111_id",
+            "４１１１ １１１１ １１１１ １１１１",
+        ],
+    )
+    def test_leaves_non_card_numbers_intact(self, number: str) -> None:
+        assert redact_pii_patterns(number) == number
+
+    def test_redacts_cards_adjacent_to_non_ascii_letters(self) -> None:
+        assert redact_pii_patterns("卡4111111111111111号") == "卡[credit_card]号"
+        assert redact_pii_patterns("карта4111111111111111номер") == "карта[credit_card]номер"
+
     def test_does_not_treat_scope_resolution_operators_as_ipv6(self) -> None:
         assert redact_pii_patterns("std::vector and a[::2]") == "std::vector and a[::2]"
 
