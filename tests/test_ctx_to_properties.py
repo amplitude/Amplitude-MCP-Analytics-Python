@@ -6,6 +6,7 @@ free-form tool fields (`tags`, `category`) ride the `McpToolMeta.meta` dict.
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Any
 
 from amplitude_mcp_analytics.context.factory import create_server_context, create_tool_context
@@ -85,11 +86,13 @@ class TestCtxToAmplitudeFields:
             create_server_context(
                 server=McpServerInfo(name="my-server"),
                 transport="streamable-http",
-                anchor=McpAnchor(type="session-id", value="sess-abc"),
+                anchor=McpAnchor(type="session-id", value="3fa85f64-5717-4562-b3fc-2c963f66afa6"),
                 identity=McpIdentity(user_id="u1", resolved_from="explicit"),
             )
         ).event_properties
-        assert sessionful["session_id"] == "sess-abc"
+        assert sessionful["session_id"] == (
+            "c7aa09cd25da8b6ab686f96da282d29ce9a7a2a0d7c27e1e359eb2cac6fbfaaf"
+        )
         assert sessionful["anchor_type"] == "session-id"
 
         traced = ctx_to_amplitude_fields(
@@ -227,7 +230,7 @@ class TestCtxToAmplitudeFieldsForTool:
 
         assert mapped.user_id == "u1"
         assert mapped.groups == {"org id": "36958"}
-        assert mapped.event_properties["session_id"] == "sess-1"
+        assert mapped.event_properties["session_id"] == sha256(b"sess-1").hexdigest()
 
     def test_promotes_the_request_scope_rationale_and_response_http_status(self) -> None:
         ctx = create_tool_context(
@@ -279,7 +282,7 @@ class TestReservedFieldsToProperties:
         assert_subset(
             props,
             {
-                "[MCP] Session ID": "sess-1",
+                "[MCP] Session ID": sha256(b"sess-1").hexdigest(),
                 "[MCP] Server Name": "my-server",
                 "[MCP] Server Version": "1.0.0",
                 "[MCP] Transport": "streamable-http",

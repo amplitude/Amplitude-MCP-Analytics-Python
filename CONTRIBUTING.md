@@ -64,8 +64,8 @@ that commit message is the only thing release-please parses to compute the next
 version. `semantic-pr.yml` is therefore the guard on versioning, not a style
 linter:
 
-- `feat!:` / `fix!:` / a `BREAKING CHANGE:` footer → major bump, with a
-  breaking-changes section
+- `feat!:` / `fix!:` / a `BREAKING CHANGE:` footer → major bump (minor while
+  pre-1.0), with a breaking-changes section
 - `feat:` → minor bump, listed under **Features** in `CHANGELOG.md`
 - `fix:` → patch bump, under **Bug Fixes**
 - `perf:`, `docs:`, `revert:` → patch bump, under **Performance Improvements**
@@ -128,8 +128,7 @@ Practical notes:
   the command line, run
   `gh workflow run release-please.yml --ref main -f release_tag=v0.3.0`,
   replacing `v0.3.0` with the release that needs recovery.
-- The package is pre-1.0, so release-please's defaults apply: `feat:` bumps the
-  minor version and a breaking change bumps to `1.0.0`. If we'd rather stay
-  below 1.0 through a breaking change, that's the `bump-minor-pre-major` option
-  in `release-please-config.json` — a deliberate decision, not a default to
-  drift into.
+- While the package is pre-1.0, `bump-minor-pre-major` in
+  `release-please-config.json` makes a breaking change such as `fix!:` bump the
+  minor version rather than releasing `1.0.0`. A non-breaking `feat:` also
+  bumps the minor version.

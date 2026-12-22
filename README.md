@@ -566,11 +566,16 @@ The built-in patterns cover emails, phone numbers (including international
 `+` numbers), credit cards, SSNs, and IPv4/IPv6 addresses. A value that is
 entirely a base64-encoded image is replaced with `[base64 image redacted]`.
 
-Identity and dimension fields are never redacted — user id, device id,
-group, session id, server and tool names, error type, and the rest of the
-reserved `[MCP] ` properties other than rationale and error message. Redacting
-those would corrupt attribution. Raw tool arguments are not sent at all; see
-[Tool parameter capture](#tool-parameter-capture).
+Identity and dimension fields such as user id, device id, group, server and
+tool names, and error type do not go through free-form redaction, which would
+corrupt attribution. For session-id anchors, the SDK sends a lowercase
+hexadecimal SHA-256 digest of the UTF-8 session id as `[MCP] Session ID` and
+in the `session-id:` fallback user id. Raw tool arguments are not sent at
+all; see [Tool parameter capture](#tool-parameter-capture).
+
+An MCP session ID is not an authentication credential. Hosts should
+authenticate every request. Older versions of `mcp` without session-owner
+checks allow any authenticated caller with a session ID to use that session.
 
 ```python
 import os
