@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import threading
 from importlib.metadata import version
 from types import SimpleNamespace
@@ -214,6 +215,56 @@ async def test_malformed_call_is_a_pre_dispatch_rejection() -> None:
         assert result.message.error.message == "Invalid request parameters"
     assert not a.get_events(RESPONSE)
     assert len(a.get_events(REJECTED)) == 1
+
+
+FIXED_REJECTION_MESSAGE = "Tool call rejected before the tool ran"
+MARKER = "leak-marker-7f3a9c"
+
+
+def _marker_resolver() -> str:
+    raise MCPError(-32602, f"Invalid request parameters: {MARKER}")
+
+
+async def test_rejected_calls_omit_argument_values() -> None:
+    a = analytics(MCPAnalyticsConfig(param_capture={"never_keys": ["api_key"]}))
+    server = MCPServer("server")
+
+    @server.tool()
+    @a.instrument_tool(name="lookup", param_capture={"never": ["note"]})
+    def lookup(api_key: int, note: int, query: str) -> str:
+        return "ok"
+
+    @server.tool()
+    def resolved(value: Annotated[str, Resolve(_marker_resolver)]) -> str:
+        return value
+
+    a.instrument_server(server, user_id="user-1")
+    async with Client(server, mode="legacy") as client:
+        # Wrong types quote the values; the missing `query` dumps the input.
+        result = await client.call_tool("lookup", {"api_key": MARKER, "note": MARKER})
+        assert result.is_error
+        assert MARKER in str(result.content)
+        with pytest.raises(MCPError):
+            await client.call_tool("resolved", {})
+        await client.call_tool("missing", {})
+
+    assert not a.get_events(RESPONSE)
+    events = a.get_events(REJECTED)
+    by_reason = {e["event_properties"]["[MCP] Rejection Reason"]: e for e in events}
+    assert set(by_reason) == {"schema_validation", "unrecognized", "unknown_tool"}
+    for reason in ("schema_validation", "unrecognized"):
+        event = by_reason[reason]
+        assert MARKER not in json.dumps(event)
+        props = event["event_properties"]
+        assert props["[MCP] Error Message"] == FIXED_REJECTION_MESSAGE
+        assert props["[MCP] Error Type"] == "protocol_error"
+        assert isinstance(props["[MCP] Error Code"], str)
+        assert isinstance(props["[MCP] Response Duration"], int)
+        assert props["[MCP] Response Size"] > 0
+    assert by_reason["unrecognized"]["event_properties"]["[MCP] Error Code"] == "-32602"
+    unknown = by_reason["unknown_tool"]["event_properties"]["[MCP] Error Message"]
+    assert unknown != FIXED_REJECTION_MESSAGE
+    assert "missing" in unknown
 
 
 async def test_initialize_uses_negotiated_protocol_version() -> None:

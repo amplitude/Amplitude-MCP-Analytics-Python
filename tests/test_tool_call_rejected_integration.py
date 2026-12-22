@@ -11,6 +11,7 @@ for cross-SDK schema parity) and that arm is not portable."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -19,8 +20,9 @@ try:
     from mcp.server.fastmcp import FastMCP
 except ModuleNotFoundError:
     pytest.skip("Requires the mcp 1.x FastMCP API", allow_module_level=True)
+from mcp.server.lowlevel import Server
 from mcp.shared.memory import create_connected_server_and_client_session
-from mcp.types import Implementation
+from mcp.types import Implementation, TextContent, Tool
 
 from amplitude_mcp_analytics import MCPAnalyticsConfig
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
@@ -31,6 +33,8 @@ CLIENT = Implementation(name="test-client", version="1.0.0")
 
 REJECTED = "[MCP] Tool Call Rejected"
 RESPONSE = "[MCP] Tool Call Response"
+FIXED_REJECTION_MESSAGE = "Tool call rejected before the tool ran"
+MARKER = "leak-marker-7f3a9c"
 
 
 class Harness:
@@ -148,10 +152,10 @@ async def test_keeps_rejection_reason_when_sanitizer_drops_the_message() -> None
 
 
 async def test_routes_the_rejection_message_through_sanitize_error_message() -> None:
-    # Validation errors quote the offending argument value, so this path can
-    # carry caller-supplied data.
+    # Unknown-tool text echoes the attempted name, so this path can carry
+    # caller-supplied data.
     h = Harness(MCPAnalyticsConfig(sanitize_error_message=lambda _m: "<redacted>"))
-    await h.call("echo", {"text": 123})
+    await h.call("made_up_tool")
 
     rejected = h.events(REJECTED)
     assert len(rejected) == 1
@@ -159,7 +163,108 @@ async def test_routes_the_rejection_message_through_sanitize_error_message() -> 
     assert props["[MCP] Error Message"] == "<redacted>"
     # Classification survives sanitization — it is what remains segmentable.
     assert props["[MCP] Error Type"] == "protocol_error"
+    assert props["[MCP] Rejection Reason"] == "unknown_tool"
+
+
+async def test_schema_validation_hands_the_sanitizer_the_fixed_message() -> None:
+    seen: list[str] = []
+
+    def sanitize(message: str) -> str:
+        seen.append(message)
+        return message
+
+    h = Harness(MCPAnalyticsConfig(sanitize_error_message=sanitize))
+    await h.call("echo", {"text": 123})
+
+    assert seen == [FIXED_REJECTION_MESSAGE]
+    props = h.events(REJECTED)[0]["event_properties"]
+    assert props["[MCP] Error Message"] == FIXED_REJECTION_MESSAGE
     assert props["[MCP] Rejection Reason"] == "schema_validation"
+
+
+async def test_unknown_tool_keeps_the_sdk_message() -> None:
+    h = Harness()
+    await h.call("made_up_tool")
+
+    message = h.events(REJECTED)[0]["event_properties"]["[MCP] Error Message"]
+    assert message != FIXED_REJECTION_MESSAGE
+    assert "made_up_tool" in message
+
+
+def _assert_marker_omitted(event: dict[str, Any]) -> None:
+    assert MARKER not in json.dumps(event)
+    props = event["event_properties"]
+    assert props["[MCP] Error Message"] == FIXED_REJECTION_MESSAGE
+    assert props["[MCP] Rejection Reason"] == "schema_validation"
+    assert props["[MCP] Error Code"] == "-32603"
+    assert props["[MCP] Error Type"] == "protocol_error"
+    assert isinstance(props["[MCP] Response Duration"], int)
+    assert isinstance(props["[MCP] Response Size"], int)
+    assert props["[MCP] Response Size"] > 0
+
+
+async def test_fastmcp_validation_failure_omits_argument_values() -> None:
+    analytics = MockAmplitudeMCPAnalytics(
+        server_name="test-mcp",
+        server_version="9.9.9",
+        config=MCPAnalyticsConfig(param_capture={"never_keys": ["api_key"]}),
+    )
+    mcp = FastMCP("test-mcp")
+
+    async def lookup(api_key: int, note: int, query: str) -> str:
+        return "ok"
+
+    mcp.add_tool(
+        analytics.instrument_tool(lookup, name="lookup", param_capture={"never": ["note"]}),
+        name="lookup",
+    )
+    analytics.instrument_server(mcp, user_id="user-1")
+    async with create_connected_server_and_client_session(
+        mcp._mcp_server, client_info=CLIENT
+    ) as client:
+        # Wrong types quote the values; the missing `query` dumps the input.
+        result = await client.call_tool("lookup", {"api_key": MARKER, "note": MARKER})
+    assert result.isError is True
+    assert MARKER in str(result.content)
+
+    rejected = analytics.get_events(REJECTED)
+    assert len(rejected) == 1
+    _assert_marker_omitted(rejected[0])
+    assert analytics.get_events(RESPONSE) == []
+
+
+async def test_lowlevel_validation_failure_omits_argument_values() -> None:
+    analytics = MockAmplitudeMCPAnalytics(server_name="test-mcp", server_version="9.9.9")
+    server = Server("low")
+
+    @server.list_tools()
+    async def list_tools() -> list[Tool]:
+        return [
+            Tool(
+                name="lookup",
+                inputSchema={
+                    "type": "object",
+                    "properties": {"api_key": {"type": "integer"}},
+                    "required": ["api_key"],
+                },
+            )
+        ]
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
+        return [TextContent(type="text", text="ok")]
+
+    analytics.instrument_server(server, user_id="user-1")
+    async with create_connected_server_and_client_session(
+        server, client_info=CLIENT
+    ) as client:
+        result = await client.call_tool("lookup", {"api_key": MARKER})
+    assert result.isError is True
+    assert MARKER in str(result.content)
+
+    rejected = analytics.get_events(REJECTED)
+    assert len(rejected) == 1
+    _assert_marker_omitted(rejected[0])
 
 
 async def test_carries_duration_and_response_size() -> None:
