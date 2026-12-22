@@ -5,6 +5,7 @@ from __future__ import annotations
 
 __all__ = [
     "ATTEMPTED_TOOL_NAME_MAX",
+    "ERROR_MESSAGE_MAX",
     "EVENT_PROPERTY_KEYS",
     "FEEDBACK_COMMENT_MAX",
     "FEEDBACK_SUBMITTED",
@@ -35,6 +36,9 @@ TOOL_CALL_REJECTED = "[MCP] Tool Call Rejected"
 #: unvalidated names (typos, hallucinations, scanner junk), so the value is
 #: capped to keep property payloads bounded.
 ATTEMPTED_TOOL_NAME_MAX = 200
+
+#: Cap on ``[MCP] Error Message`` after sanitization and redaction.
+ERROR_MESSAGE_MAX = 500
 
 #: Default server connection / capability events. Sessionless Streamable HTTP
 #: still emits initialization when its real handshake succeeds, but no ended
