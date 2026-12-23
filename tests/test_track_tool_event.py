@@ -3,6 +3,7 @@ free-form tool fields (`tags`, `category`) ride the `McpToolMeta.meta` dict."""
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Any
 
 from amplitude_mcp_analytics.context.factory import create_server_context, create_tool_context
@@ -52,7 +53,7 @@ class TestTrackToolEvent:
         assert event["groups"] == {"org id": "36958"}
         props = event["event_properties"]
         # server-scope inherited
-        assert props["[MCP] Session ID"] == "sess-1"
+        assert props["[MCP] Session ID"] == sha256(b"sess-1").hexdigest()
         assert props["[MCP] Server Name"] == "my-server"
         # tool-scope added
         assert props["[MCP] Tool Name"] == "search_docs"

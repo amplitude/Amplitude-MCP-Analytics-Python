@@ -14,6 +14,7 @@ from typing import Any
 
 from ..context.client_attribution import client_name_source, client_string, resolve_client_family
 from ..context.types import McpClientInfo, McpServerContext, McpToolContext
+from ..core.identity import session_id_digest
 from .constants import EVENT_PROPERTY_KEYS, NO_SESSION, UNKNOWN
 from .sanitize_error_message import apply_sanitizer
 from .types import AmplitudeFields, DefaultServerFields, DefaultToolFields
@@ -29,7 +30,9 @@ def ctx_to_amplitude_fields(ctx: McpServerContext) -> AmplitudeFields:
     client = ctx.client if ctx.client is not None else McpClientInfo()
     family, surface, family_source = resolve_client_family(client)
     event_fields: DefaultServerFields = {
-        "session_id": ctx.anchor.value if ctx.anchor.type == "session-id" else NO_SESSION,
+        "session_id": (
+            session_id_digest(ctx.anchor.value) if ctx.anchor.type == "session-id" else NO_SESSION
+        ),
         "client_name": client_string(client.name) or UNKNOWN,
         "client_name_source": client_name_source(client),
         "client_family": family,

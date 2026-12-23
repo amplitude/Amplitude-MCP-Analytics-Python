@@ -6,6 +6,7 @@ import json
 import socket
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager
+from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ import pytest
 import uvicorn
 from mcp.types import Implementation
 
-from amplitude_mcp_analytics import set_rationale
+from amplitude_mcp_analytics import SetIdentityInput, set_rationale
 from amplitude_mcp_analytics.core.mcp import current_request_context
 from amplitude_mcp_analytics.core.server_scope import current_server_scope
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
@@ -252,6 +253,62 @@ async def test_streamable_http_transport_and_client_isolation(mode: str) -> None
         assert len(analytics.get_events(INITIALIZED)) == 2
     else:
         assert not analytics.get_events(INITIALIZED)
+
+
+@pytest.mark.parametrize("use_resolver", [False, True], ids=["anchor", "resolved-identity"])
+async def test_stateful_http_emits_session_id_digests(use_resolver: bool) -> None:
+    if V2:
+        from mcp.server.mcpserver import MCPServer
+
+        server = MCPServer("http-compat")
+        app = server.streamable_http_app(stateless_http=False, json_response=True)
+    else:
+        from mcp.server.fastmcp import FastMCP
+
+        server = FastMCP("http-compat", stateless_http=False, json_response=True)
+        app = server.streamable_http_app()
+    analytics = MockAmplitudeMCPAnalytics(server_name="http-compat", server_version="1")
+
+    def resolver(_: dict[str, Any] | None) -> SetIdentityInput:
+        return SetIdentityInput(user_id="resolved-user")
+
+    resolve_identity = resolver if use_resolver else None
+    analytics.instrument_server(server, resolve_identity=resolve_identity)
+    session_ids: list[str] = []
+
+    @server.tool()
+    @analytics.instrument_tool(name="echo", resolve_identity=resolve_identity)
+    async def echo(label: str) -> str:
+        ctx = current_request_context()
+        assert ctx.request is not None
+        session_ids.append(ctx.request.headers["mcp-session-id"])
+        return label
+
+    with anyio.fail_after(25):
+        async with http_server(app) as url:
+            for name in ("client-one", "client-two"):
+                async with client_connection(url, name) as client:
+                    for _ in range(2):
+                        result = await client.call_tool("echo", {"label": name})
+                        assert result.content[0].text == name
+
+    first, first_again, second, second_again = session_ids
+    assert first and second and first != second
+    assert first == first_again and second == second_again
+    serialized_events = json.dumps(analytics.events)
+    assert all(session_id not in serialized_events for session_id in (first, second))
+
+    calls = analytics.get_events(RESPONSE)
+    assert len(calls) == len(session_ids)
+    digests = [sha256(session_id.encode("utf-8")).hexdigest() for session_id in session_ids]
+    emitted_digests = []
+    for event, digest in zip(calls, digests, strict=True):
+        assert event["event_properties"]["[MCP] Anchor Type"] == "session-id"
+        emitted_digest = event["event_properties"]["[MCP] Session ID"]
+        assert emitted_digest == digest
+        emitted_digests.append(emitted_digest)
+        assert event["user_id"] == ("resolved-user" if use_resolver else f"session-id:{digest}")
+    assert len(set(emitted_digests)) == 2
 
 
 @pytest.mark.skipif(V2, reason="Exercises the mcp 1.x legacy HTTP adapter")

@@ -160,18 +160,27 @@ class TestAnchorBasedIdentity:
         assert result.identity.user_id == "process:12345"
         assert result.identity.device_id is not None
         assert len(result.identity.device_id) >= 5
+        assert result.identity.device_id == str(uuid.uuid5(AMP_MCP_NAMESPACE, "process:12345"))
 
     def test_derives_user_id_and_device_id_from_a_session_anchor(self) -> None:
-        result = resolve_identity_from_chain(anchor=SESSION_ANCHOR)
+        result = resolve_identity_from_chain(
+            anchor=McpAnchor(type="session-id", value="3fa85f64-5717-4562-b3fc-2c963f66afa6")
+        )
 
         assert result.identity.resolved_from == "anchor"
-        assert result.identity.user_id == "session-id:sess-abc"
+        assert result.identity.user_id == (
+            "session-id:c7aa09cd25da8b6ab686f96da282d29ce9a7a2a0d7c27e1e359eb2cac6fbfaaf"
+        )
+        assert result.identity.device_id == "18ac030b-d5ba-5b6a-a79f-ad6b992b1ef4"
 
     def test_derives_user_id_and_device_id_from_a_trace_anchor(self) -> None:
         result = resolve_identity_from_chain(anchor=TRACE_ANCHOR)
 
         assert result.identity.resolved_from == "anchor"
         assert result.identity.user_id == f"trace:{TRACE_ANCHOR.value}"
+        assert result.identity.device_id == str(
+            uuid.uuid5(AMP_MCP_NAMESPACE, f"trace:{TRACE_ANCHOR.value}")
+        )
 
     def test_produces_stable_device_id_for_the_same_anchor(self) -> None:
         a = resolve_identity_from_chain(anchor=SESSION_ANCHOR)

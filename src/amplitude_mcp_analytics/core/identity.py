@@ -16,6 +16,7 @@ Internal.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ __all__ = [
     "ServerIdentity",
     "anchor_device_id",
     "resolve_identity_from_chain",
+    "session_id_digest",
 ]
 
 _MIN_ID_LENGTH = 5
@@ -54,6 +56,11 @@ AMP_MCP_NAMESPACE = uuid.UUID("f08626eb-3a5c-4f3a-bec2-227ab3178022")
 def anchor_device_id(anchor_key: str) -> str:
     """Deterministic device id for an anchor key (``"{type}:{value}"``)."""
     return str(uuid.uuid5(AMP_MCP_NAMESPACE, anchor_key))
+
+
+def session_id_digest(session_id: str) -> str:
+    """Return the lowercase SHA-256 hex digest of a UTF-8 session ID. @internal"""
+    return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -130,10 +137,15 @@ def resolve_identity_from_chain(
     # anchor-based identity
     if anchor.type != "anonymous":
         anchor_key = f"{anchor.type}:{anchor.value}"
+        user_id = (
+            f"session-id:{session_id_digest(anchor.value)}"
+            if anchor.type == "session-id"
+            else anchor_key
+        )
         return ResolvedIdentity(
             identity=McpIdentity(
                 resolved_from="anchor",
-                user_id=anchor_key,
+                user_id=user_id,
                 device_id=anchor_device_id(anchor_key),
             )
         )
