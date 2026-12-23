@@ -6,6 +6,7 @@ Port of the Node repo's test/tracking/privacy-wiring.test.ts.
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Any
 
 import pytest
@@ -106,7 +107,7 @@ class TestPrivacyWiring:
         assert event["user_id"] == "admin@corp.com"
         assert event["groups"] == {"org id": "36958"}
         props = event["event_properties"]
-        assert props["[MCP] Session ID"] == "10.0.0.1"
+        assert props["[MCP] Session ID"] == sha256(b"10.0.0.1").hexdigest()
         assert props["[MCP] Server Name"] == "my-server"
         assert props["[MCP] Tool Name"] == "user@example.com"
         assert props["[MCP] Error Type"] == "returned_error"

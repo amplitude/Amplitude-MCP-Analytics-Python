@@ -10,6 +10,18 @@ taxonomy, and the anchor-derived identity math (`uuid5` over the
 anchor produces the same `device_id` from either SDK and dashboards can slice
 both without special-casing.
 
+For a `session-id` anchor, both SDKs emit the SHA-256 digest of the raw session
+id's UTF-8 bytes as 64 lowercase hexadecimal characters in `[MCP] Session ID`.
+The fallback `user_id` is `session-id:<digest>`. Device ID derivation still
+uses the original `session-id:<raw session id>` anchor key.
+
+Shared test vector:
+
+- Raw session ID: `3fa85f64-5717-4562-b3fc-2c963f66afa6`
+- `[MCP] Session ID`: `c7aa09cd25da8b6ab686f96da282d29ce9a7a2a0d7c27e1e359eb2cac6fbfaaf`
+- Fallback `user_id`: `session-id:c7aa09cd25da8b6ab686f96da282d29ce9a7a2a0d7c27e1e359eb2cac6fbfaaf`
+- `device_id` (unchanged): `18ac030b-d5ba-5b6a-a79f-ad6b992b1ef4`
+
 Both SDKs emit raw-name and family-detection provenance by default and use the
 same [client attribution rules](./docs/events.md#client-identity). Missing User
 Agent values are omitted. Request protocol metadata takes precedence over the

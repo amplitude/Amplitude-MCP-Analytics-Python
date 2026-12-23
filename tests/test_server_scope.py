@@ -14,8 +14,10 @@ that DISPATCHED it, not the last-connected one."""
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import AsyncExitStack
+from hashlib import sha256
 
 import anyio
 import pytest
@@ -294,7 +296,8 @@ async def test_handshake_values_win_over_bound_client_opts() -> None:
     assert props["[MCP] Protocol Version"] != "2020-01-01"  # negotiated value won
 
 
-async def test_bound_session_id_anchors_http_tool_events() -> None:
+@pytest.mark.parametrize("user_id", [None, "alice@example.com"], ids=["anchor", "explicit"])
+async def test_bound_session_id_anchors_http_tool_events(user_id: str | None) -> None:
     # Host-managed sessions: an HTTP transport that carries no session id of
     # its own still anchors on the id bound via instrument_server(session_id=).
     analytics = make_analytics()
@@ -304,11 +307,12 @@ async def test_bound_session_id_anchors_http_tool_events() -> None:
 
     mcp = FastMCP("test-mcp")
     mcp.add_tool(analytics.instrument_tool(search, name="search"), name="search")
+    session_id = "sess-host-managed"
     analytics.instrument_server(
         mcp,
-        user_id="alice@example.com",
+        user_id=user_id,
         transport="streamable-http",
-        session_id="sess-host-managed",
+        session_id=session_id,
     )
 
     async with create_connected_server_and_client_session(
@@ -316,7 +320,11 @@ async def test_bound_session_id_anchors_http_tool_events() -> None:
     ) as client:
         await client.call_tool("search", {"q": "hi"})
 
-    props = analytics.get_events(RESPONSE)[0]["event_properties"]
+    event = analytics.get_events(RESPONSE)[0]
+    props = event["event_properties"]
+    digest = sha256(session_id.encode("utf-8")).hexdigest()
     assert props["[MCP] Transport"] == "streamable-http"
-    assert props["[MCP] Session ID"] == "sess-host-managed"
+    assert props["[MCP] Session ID"] == digest
     assert props["[MCP] Anchor Type"] == "session-id"
+    assert event["user_id"] == (user_id or f"session-id:{digest}")
+    assert session_id not in json.dumps(analytics.events)

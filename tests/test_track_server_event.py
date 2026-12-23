@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from hashlib import sha256
 from typing import Any
 
 import pytest
@@ -53,7 +54,7 @@ class TestTrackServerEvent:
         assert event["user_id"] == "u1"
         assert event["groups"] == {"org id": "36958"}
         props = event["event_properties"]
-        assert props["[MCP] Session ID"] == "sess-1"
+        assert props["[MCP] Session ID"] == sha256(b"sess-1").hexdigest()
         assert props["[MCP] Server Name"] == "my-server"
         assert props["[MCP] Client Name"] == "unknown"
         # Tenant is carried on `groups`, not as an event property.
@@ -76,7 +77,7 @@ class TestTrackServerEvent:
         props = client.tracked[0]["event_properties"]
         assert props["query type"] == "cohort"
         assert props["[MCP] Client Name"] == "custom-client-name"  # caller wins
-        assert props["[MCP] Session ID"] == "sess-1"
+        assert props["[MCP] Session ID"] == sha256(b"sess-1").hexdigest()
 
     def test_omits_the_ctx_extra_bag_when_drop_extra_props_is_set(self) -> None:
         client = make_amplitude()
