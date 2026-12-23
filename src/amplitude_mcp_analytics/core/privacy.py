@@ -13,6 +13,11 @@ Latin, Greek, and Cyrillic with Unicode ranges. Python ``\\w`` and ``\\b`` are
 Unicode, so the phone boundaries use an ASCII word class to match Node's
 non-unicode ``\\w`` / ``\\b``.
 
+Credit-card redaction uses ASCII word boundaries and matches 13–19 ASCII
+digits with optional single spaces, dashes, or dots. The full candidate must
+pass Luhn, or a shorter leading run ending at a separator can pass and leave
+the suffix intact.
+
 ``PrivacyConfig`` is taxonomy-free (``redact_text`` / ``redact_value``). The
 MCP emit seam decides which fields are redacted. Base64-image replacement
 runs inside ``redact_value`` and is not gated on ``redact_pii``.
@@ -72,7 +77,7 @@ _EMAIL_RE = re.compile(
 _PHONE_RE = re.compile(
     r"(?<![A-Za-z0-9_])\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}(?![A-Za-z0-9_])"
 )
-_CREDIT_CARD_RE = re.compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b")
+_CREDIT_CARD_RE = re.compile(r"(?<![A-Za-z0-9_])[0-9](?:[ .-]?[0-9]){12,18}(?![A-Za-z0-9_])")
 _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _SSN_SPACE_RE = re.compile(r"\b\d{3} \d{2} \d{4}\b")
 _IPV4_RE = re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
@@ -166,6 +171,31 @@ def redact_base64_content(value: Any) -> Any:
     return value
 
 
+def _passes_luhn(digits: str) -> bool:
+    total = 0
+    for index, digit in enumerate(reversed(digits)):
+        value = int(digit) * (2 if index % 2 else 1)
+        total += value - 9 if value > 9 else value
+    return total % 10 == 0
+
+
+def _redact_credit_card_candidate(match: re.Match[str]) -> str:
+    candidate = match.group()
+    digits = "".join(char for char in candidate if char.isdecimal())
+    if _passes_luhn(digits):
+        return "[credit_card]"
+
+    digit_count = len(digits)
+    for index in range(len(candidate) - 1, -1, -1):
+        if candidate[index].isdecimal():
+            digit_count -= 1
+            if digit_count < 13:
+                break
+        elif _passes_luhn(digits[:digit_count]):
+            return "[credit_card]" + candidate[index:]
+    return candidate
+
+
 def redact_pii_patterns(text: Any) -> Any:
     """Apply the built-in PII patterns. Non-strings are returned unchanged.
 
@@ -176,11 +206,11 @@ def redact_pii_patterns(text: Any) -> Any:
         return text
     result = text
     result = _EMAIL_RE.sub("[email]", result)
+    result = _CREDIT_CARD_RE.sub(_redact_credit_card_candidate, result)
     # International before the domestic pattern, so `+1 (415) 555-2671` is one
     # token instead of a leftover `+1` plus a domestic match.
     result = _INTL_PHONE_RE.sub("[phone]", result)
     result = _PHONE_RE.sub("[phone]", result)
-    result = _CREDIT_CARD_RE.sub("[credit_card]", result)
     result = _SSN_RE.sub("[ssn]", result)
     result = _SSN_SPACE_RE.sub("[ssn]", result)
     result = _IPV4_RE.sub("[ip_address]", result)
