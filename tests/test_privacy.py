@@ -122,6 +122,15 @@ class TestRedactPiiPatterns:
         dotted = "a." * 4000
         assert redact_pii_patterns(dotted) == dotted
 
+    def test_redacts_emails_immediately_followed_by_digits_or_underscores(self) -> None:
+        assert redact_pii_patterns("alice@example.com1") == "[email]1"
+        assert redact_pii_patterns("alice@example.com_id") == "[email]_id"
+        assert redact_pii_patterns("alice@mail.example.com_1") == "[email]_1"
+        assert redact_pii_patterns("alice@mail.example.com2") == "[email]2"
+        assert redact_pii_patterns("alice@example.company") == "[email]"
+        too_long_tld = f"alice@example.{'a' * 64}"
+        assert redact_pii_patterns(too_long_tld) == too_long_tld
+
     def test_redacts_repeatedly(self) -> None:
         # Node's global RegExp lastIndex can skip a later call. Python `re.sub`
         # has no equivalent, and this locks that in.
