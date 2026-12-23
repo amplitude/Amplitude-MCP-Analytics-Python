@@ -90,6 +90,10 @@ __all__ = ["AmplitudeMCPAnalytics"]
 # may be handed to instrument_server and they share one wrapped `run`.
 _INSTRUMENTED_ATTR = "_amplitude_mcp_instrumented"
 
+# `[MCP] Error Message` for `schema_validation` / `unrecognized` rejections, in
+# place of SDK validation text that can quote raw tool arguments.
+_FIXED_REJECTION_MESSAGE = "Tool call rejected before the tool ran"
+
 
 class AmplitudeMCPAnalytics:
     """Amplitude analytics client for MCP servers.
@@ -766,7 +770,13 @@ class AmplitudeMCPAnalytics:
                 # shape, so this is the only thing that separates them once
                 # sanitize_error_message has had a say over the message.
                 rejection_reason=rejection.reason,
-                error_message=rejection.message,
+                # Validation text quotes raw argument values (and can dump
+                # the whole input), so those reasons carry a fixed sentence.
+                error_message=(
+                    _FIXED_REJECTION_MESSAGE
+                    if rejection.reason in ("schema_validation", "unrecognized")
+                    else rejection.message
+                ),
                 error_fingerprint=rejection.fingerprint,
                 # Pre-dispatch `tools/call` failures are JSON-RPC protocol
                 # errors, so the JSON-RPC code rides `[MCP] Error Code` —

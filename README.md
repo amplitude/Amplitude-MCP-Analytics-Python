@@ -487,9 +487,13 @@ Two properties carry text the SDK didn't compose, and each has a hook that
 rewrites or drops it before emission.
 
 `[MCP] Error Message` carries free text the SDK didn't compose — a failing tool's
-own message, or the MCP SDK's input-validation text, which quotes the rejected
-argument value. Either may contain end-user data. `sanitize_error_message` rewrites
-or drops it before emission, on every event that carries it:
+own message, or the MCP SDK's `unknown_tool` / `disabled_tool` rejection text,
+which echoes the attempted tool name. Either may contain end-user data.
+`schema_validation` and `unrecognized` rejections never carry SDK text: the MCP
+SDK's validation errors quote raw argument values, so those rejections always
+emit the fixed sentence `Tool call rejected before the tool ran`.
+`sanitize_error_message` rewrites or drops the message before emission, on every
+event that carries it:
 
 ```python
 import os
@@ -578,6 +582,12 @@ all; see [Tool parameter capture](#tool-parameter-capture).
 An MCP session ID is not an authentication credential. Hosts should
 authenticate every request. Older versions of `mcp` without session-owner
 checks allow any authenticated caller with a session ID to use that session.
+
+`[MCP] Tool Call Rejected` events for `schema_validation` and `unrecognized`
+rejections emit the fixed sentence `Tool call rejected before the tool ran` in
+`[MCP] Error Message`, with no caller-supplied text, instead of the MCP SDK's
+validation error. `unknown_tool` and `disabled_tool` rejections keep the MCP
+SDK's message.
 
 ```python
 import os

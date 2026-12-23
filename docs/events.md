@@ -463,7 +463,7 @@ reserved key that per-tool dashboards slice on.
 | `[MCP] Attempted Tool Name` | string | always | `params.name` as sent by the client — unvalidated input, capped at **200** characters |
 | `[MCP] Rejection Reason` | string | always | Why the call was rejected: `unknown_tool`, `disabled_tool`, `schema_validation`, or `unrecognized` — see [Telling rejections apart](#telling-rejections-apart) |
 | `[MCP] Is Error` | boolean | always | Always `true` — every rejection is a failure |
-| `[MCP] Error Message` | string | unless dropped by [`sanitize_error_message`](#redacting-mcp-error-message) | Message of the classified error, as the client saw it (e.g. `Unknown tool: foo`, `Input validation error: …`), then passed through [built-in PII redaction](#redacting-mcp-error-message) |
+| `[MCP] Error Message` | string | unless dropped by [`sanitize_error_message`](#redacting-mcp-error-message) | For `schema_validation` and `unrecognized`, always the fixed sentence `Tool call rejected before the tool ran` — the MCP SDK's validation text quotes raw argument values and is never sent. For `unknown_tool` and `disabled_tool`, the message of the classified error as the client saw it (e.g. `Unknown tool: foo`). Either way, then passed through `sanitize_error_message` and [built-in PII redaction](#redacting-mcp-error-message) |
 | `[MCP] Error Code` | string | when recoverable | The JSON-RPC error code for the rejection (e.g. `-32602` invalid params). The Python SDK reports pre-dispatch failures as in-band results with no structural code, so it is parsed back out of an `MCP error <code>:` message prefix when one is present; an attributed in-band rejection with no recoverable code falls back to `-32603` (internal error). Absent only when a raised rejection carried no code at all |
 | `[MCP] Error Type` | string | always | Always `protocol_error` — see [Error classification](#error-classification) |
 | `[MCP] Error Fingerprint` | string | thrown rejections only, when non-empty | Original classified fingerprint; never invented for in-band rejections |
@@ -477,9 +477,10 @@ reserved key that per-tool dashboards slice on.
 In the Python SDK every pre-dispatch failure arrives with the **same** shape —
 an in-band `isError` result, the same `[MCP] Error Type` (`protocol_error`),
 and usually no distinguishing code — so neither the code nor the type
-separates the causes, and the difference otherwise survives only in the
-message text — which
-[`sanitize_error_message`](#redacting-mcp-error-message) may rewrite or drop.
+separates the causes. The message text doesn't either: `schema_validation`
+and `unrecognized` share one fixed sentence, and any other message may be
+rewritten or dropped by
+[`sanitize_error_message`](#redacting-mcp-error-message).
 
 `[MCP] Rejection Reason` carries the cause structurally instead. It contains no
 caller data, so it is unaffected by sanitization:
@@ -632,9 +633,14 @@ independently of message redaction.
 
 `[MCP] Error Message` is the one error property carrying free text the SDK did
 not compose. For an in-band `isError` result it is the result's own message; for
-a rejection it is the MCP SDK's validation text, which quotes the offending
-argument value. Either can contain end-user data that no server code
-deliberately sent — `No subscriber found for "jane@example.com"`.
+an `unknown_tool` or `disabled_tool` rejection it is the MCP SDK's message, which
+echoes the attempted tool name. Either can contain end-user data that no server
+code deliberately sent — `No subscriber found for "jane@example.com"`.
+
+`schema_validation` and `unrecognized` rejections never carry the MCP SDK's
+text: its validation errors quote raw argument values, so these rejections
+always emit the fixed sentence `Tool call rejected before the tool ran`. The
+sanitizer and built-in redaction below still run on it.
 
 On Tool Call Response, Tools Listed, and Tool Call Rejected events,
 `[MCP] Error Message` is capped at 500 characters after `sanitize_error_message`
@@ -797,7 +803,7 @@ default events plus custom events emitted through `track_server_event` /
 | `[MCP] Client Version` | string | All (when known) |
 | `[MCP] Error Code` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` — only when a specific code is known |
 | `[MCP] Error HTTP Status` | number | `Tool Call Response` (when the failure carried an HTTP status — the tool's, not the transport's) |
-| `[MCP] Error Message` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` — capped at 500 characters after [`sanitize_error_message`](#redacting-mcp-error-message) and [PII/custom redaction](../README.md#privacy-and-redaction) |
+| `[MCP] Error Message` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` — capped at 500 characters after [`sanitize_error_message`](#redacting-mcp-error-message) and [PII/custom redaction](../README.md#privacy-and-redaction). For `schema_validation` and `unrecognized` rejections, the message before sanitization is always `Tool call rejected before the tool ran` |
 | `[MCP] Error Fingerprint` | string | Existing non-empty structured fingerprint on tool responses, Tools Listed failures, and thrown rejections, even if the message is dropped |
 | `[MCP] Error Message Normalized` | string | Normalization of the capped error message; absent when it is empty or dropped |
 | `[MCP] Feedback Comment` | string | `Feedback Submitted`, only when `capture_comment=True` and the text survived redaction |
