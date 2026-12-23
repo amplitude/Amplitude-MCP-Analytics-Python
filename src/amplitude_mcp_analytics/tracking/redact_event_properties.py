@@ -15,7 +15,7 @@ from typing import Any
 
 from ..core.privacy import PrivacyConfig
 from ..errors import normalize_message
-from .constants import EVENT_PROPERTY_KEYS, FEEDBACK_COMMENT_MAX
+from .constants import ERROR_MESSAGE_MAX, EVENT_PROPERTY_KEYS, FEEDBACK_COMMENT_MAX
 from .types import TrackEventOptions
 
 #: Built-in PII patterns, used when a caller does not pass a policy.
@@ -46,11 +46,16 @@ def resolve_event_privacy(options: TrackEventOptions | None) -> PrivacyConfig:
     )
 
 _FEEDBACK_COMMENT_KEY = EVENT_PROPERTY_KEYS["feedback_comment"]
+_ERROR_MESSAGE_KEY = EVENT_PROPERTY_KEYS["error_message"]
+_FREE_TEXT_CAPS = {
+    _FEEDBACK_COMMENT_KEY: FEEDBACK_COMMENT_MAX,
+    _ERROR_MESSAGE_KEY: ERROR_MESSAGE_MAX,
+}
 
 _FREE_TEXT_RESERVED = frozenset(
     {
         EVENT_PROPERTY_KEYS["rationale"],
-        EVENT_PROPERTY_KEYS["error_message"],
+        _ERROR_MESSAGE_KEY,
         EVENT_PROPERTY_KEYS["error_message_normalized"],
         _FEEDBACK_COMMENT_KEY,
     }
@@ -77,16 +82,11 @@ def redact_freeform_properties(
             redacted[key] = value
             continue
         cleaned = privacy.redact_value(value)
-        # A custom replacement can grow the comment past the input cap. Slice
-        # once, after redaction, so the emitted value stays within 500 characters.
-        if (
-            key == _FEEDBACK_COMMENT_KEY
-            and isinstance(cleaned, str)
-            and len(cleaned) > FEEDBACK_COMMENT_MAX
-        ):
-            cleaned = cleaned[:FEEDBACK_COMMENT_MAX]
+        cap = _FREE_TEXT_CAPS.get(key)
+        if isinstance(cleaned, str) and cap is not None and len(cleaned) > cap:
+            cleaned = cleaned[:cap]
         redacted[key] = cleaned
-    message = redacted.get(EVENT_PROPERTY_KEYS["error_message"])
+    message = redacted.get(_ERROR_MESSAGE_KEY)
     if isinstance(message, str) and message:
         redacted[EVENT_PROPERTY_KEYS["error_message_normalized"]] = normalize_message(message)
     return redacted
