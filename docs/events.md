@@ -264,7 +264,7 @@ call time (tools added or removed after startup are reflected).
 | `[MCP] Tool Count` | number | always | Number of tools returned. Always the **true total**, even when the names list is truncated; `0` on failure |
 | `[MCP] Tool Names` | string[] | when ≥ 1 tool | The returned tool names, capped at **100** entries |
 | `[MCP] Error Fingerprint` | string | on failure, when non-empty | Original structured fingerprint, independent of message sanitization |
-| `[MCP] Error Message Normalized` | string | when final message is non-empty | Normalized after sanitization and PII/custom redaction |
+| `[MCP] Error Message Normalized` | string | when final message is non-empty | Derived from the capped error message |
 | `[MCP] Tool Names Truncated` | boolean | only when capped | `true` when more than 100 names were returned and the list was truncated; absent otherwise |
 | `[MCP] Response Duration` | number (ms, integer) | always | Wall-clock duration of the `tools/list` handler |
 | `[MCP] Response Size` | number (bytes) | on success, when serializable | Serialized byte size of the full `tools/list` result |
@@ -313,7 +313,7 @@ The default tool-execution event — one per call of a handler wrapped with
 | `[MCP] Error Type` | string | on failure | Error category — see [Error classification](#error-classification) |
 | `[MCP] Error HTTP Status` | number | on failure, when the failure carried one | HTTP status attached to the tool's failure (the tool's, not the transport's) — see [Error classification](#error-classification) |
 | `[MCP] Error Fingerprint` | string | when non-empty | Existing structured fingerprint, including caller overrides, even when the message is dropped |
-| `[MCP] Error Message Normalized` | string | when final message is non-empty | Normalized after sanitization and PII/custom redaction |
+| `[MCP] Error Message Normalized` | string | when final message is non-empty | Derived from the capped error message |
 
 The tool-scope `extra` bag (from the tool metadata) and the server-scope bag
 both ride along as additional properties. The bag is read at emit time, so a
@@ -461,7 +461,7 @@ reserved key that per-tool dashboards slice on.
 | `[MCP] Error Code` | string | when recoverable | The JSON-RPC error code for the rejection (e.g. `-32602` invalid params). The Python SDK reports pre-dispatch failures as in-band results with no structural code, so it is parsed back out of an `MCP error <code>:` message prefix when one is present; an attributed in-band rejection with no recoverable code falls back to `-32603` (internal error). Absent only when a raised rejection carried no code at all |
 | `[MCP] Error Type` | string | always | Always `protocol_error` — see [Error classification](#error-classification) |
 | `[MCP] Error Fingerprint` | string | thrown rejections only, when non-empty | Original classified fingerprint; never invented for in-band rejections |
-| `[MCP] Error Message Normalized` | string | when final message is non-empty | Normalized after sanitization and PII/custom redaction |
+| `[MCP] Error Message Normalized` | string | when final message is non-empty | Derived from the capped error message |
 | `[MCP] Response Duration` | number (ms, integer) | always | Wall-clock duration of the `tools/call` handler |
 | `[MCP] Response Size` | number (bytes) | when serializable | Serialized byte size of the response the client received — the in-band `isError` result the SDK produced, or the JSON-RPC error envelope reconstructed from a raise |
 | `[MCP] Response HTTP Status` | number | HTTP transports only | `200` — protocol-level rejections answer HTTP 200 with the error in the JSON-RPC body. Absent over stdio, which has no HTTP status |
@@ -617,7 +617,8 @@ but retains the original classified fingerprint. In-band rejections have no
 structured fingerprint and none is invented.
 
 `[MCP] Error Message Normalized` is derived at the shared event boundary:
-`sanitize_error_message` → built-in PII/custom redaction → normalization.
+`sanitize_error_message` → built-in PII/custom redaction → 500-character cap
+→ normalization.
 Any supplied normalized property is ignored. It is omitted when the final
 message is absent, empty, or dropped, and is never derived from raw text
 independently of message redaction.
@@ -635,8 +636,10 @@ text: its validation errors quote raw argument values, so these rejections
 always emit the fixed sentence `Tool call rejected before the tool ran`. The
 sanitizer and built-in redaction below still run on it.
 
-`sanitize_error_message` rewrites or drops the property before it is emitted.
-Return a replacement string, or `None` to omit it entirely:
+On Tool Call Response, Tools Listed, and Tool Call Rejected events,
+`[MCP] Error Message` is capped at 500 characters after `sanitize_error_message`
+and built-in PII/custom redaction. Return a replacement string from the
+sanitizer, or `None` to omit the property entirely:
 
 ```python
 import re
@@ -794,9 +797,9 @@ default events plus custom events emitted through `track_server_event` /
 | `[MCP] Client Version` | string | All (when known) |
 | `[MCP] Error Code` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` — only when a specific code is known |
 | `[MCP] Error HTTP Status` | number | `Tool Call Response` (when the failure carried an HTTP status — the tool's, not the transport's) |
-| `[MCP] Error Message` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` — after [`sanitize_error_message`](#redacting-mcp-error-message) and [built-in PII redaction](../README.md#privacy-and-redaction). Always `Tool call rejected before the tool ran` on `schema_validation` and `unrecognized` rejections |
+| `[MCP] Error Message` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` — capped at 500 characters after [`sanitize_error_message`](#redacting-mcp-error-message) and [PII/custom redaction](../README.md#privacy-and-redaction). For `schema_validation` and `unrecognized` rejections, the message before sanitization is always `Tool call rejected before the tool ran` |
 | `[MCP] Error Fingerprint` | string | Existing non-empty structured fingerprint on tool responses, Tools Listed failures, and thrown rejections, even if the message is dropped |
-| `[MCP] Error Message Normalized` | string | Normalization of the final sanitized and redacted error message; absent when it is empty or dropped |
+| `[MCP] Error Message Normalized` | string | Normalization of the capped error message; absent when it is empty or dropped |
 | `[MCP] Feedback Comment` | string | `Feedback Submitted`, only when `capture_comment=True` and the text survived redaction |
 | `[MCP] Feedback Has Comment` | boolean | `Feedback Submitted` |
 | `[MCP] Feedback Helpful` | boolean | `Feedback Submitted` |

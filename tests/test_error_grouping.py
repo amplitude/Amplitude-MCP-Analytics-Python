@@ -14,6 +14,7 @@ from amplitude_mcp_analytics.errors import (
     compute_fingerprint,
     normalize_message,
 )
+from amplitude_mcp_analytics.tracking.constants import ERROR_MESSAGE_MAX
 from amplitude_mcp_analytics.tracking.events import (
     emit_tool_call_rejected,
     emit_tool_call_response,
@@ -96,6 +97,24 @@ def test_sanitize_redact_then_normalize(kind):
     assert "hunter2" not in props[MESSAGE]
     assert "hunter2" not in props[NORMALIZED]
     assert props[NORMALIZED] == normalize_message(props[MESSAGE])
+
+
+@pytest.mark.parametrize("kind", ["response", "listed", "rejected"])
+def test_error_message_capped_before_normalization(kind):
+    prefix = "x" * (ERROR_MESSAGE_MAX - len(" '"))
+    capped = prefix + " '"
+    props = emit(kind, capped + "details'")
+    assert props[MESSAGE] == capped
+    assert props[NORMALIZED] == capped
+
+
+@pytest.mark.parametrize("kind", ["response", "listed", "rejected"])
+def test_sanitized_error_message_capped_after_redaction(kind):
+    tail = "x" * ERROR_MESSAGE_MAX
+    props = emit(kind, "original error", sanitize=lambda _: "alice@example.com " + tail)
+    capped = ("[email] " + tail)[:ERROR_MESSAGE_MAX]
+    assert props[MESSAGE] == capped
+    assert props[NORMALIZED] == capped
 
 
 @pytest.mark.parametrize("kind", ["response", "listed", "rejected"])

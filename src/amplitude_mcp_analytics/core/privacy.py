@@ -65,7 +65,7 @@ _EMAIL_RE = re.compile(
     rf"[{_EMAIL_LOCAL}]{{1,64}}"
     rf"@(?:[{_EMAIL_LABEL}]{{1,63}}\.){{1,8}}"
     rf"[{_EMAIL_LETTER}]{{2,63}}"
-    rf"(?![{_EMAIL_LETTER}{_EMAIL_MARK}{_EMAIL_NUMBER}_])"
+    rf"(?![{_EMAIL_LETTER}{_EMAIL_MARK}])"
 )
 # `(?<![A-Za-z0-9_])` rather than `\b`, so an opening `(` is part of the match.
 # An ASCII class matches Node's non-unicode `\w` / `\b`.
