@@ -12,6 +12,20 @@ recorded in `.release-please-manifest.json`. There is no `v0.1.0` tag and no
 `0.1.0` distribution; `0.2.0` is this package's first published version, and it
 contains everything described under both headings.
 
+## [0.9.0](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/compare/v0.8.0...v0.9.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* send SHA-256 digest of the session ID as [MCP] Session ID and fallback user_id ([#39](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/39))
+
+### Bug Fixes
+
+* cap [MCP] Error Message at 500 characters after sanitization and redaction ([#35](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/35)) ([baf9d90](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/baf9d90a641d2295e4098bb65c43ed0238e799db))
+* redact 13–19 digit Luhn-valid credit card numbers ([#38](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/38)) ([1575db9](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/1575db9f63c99b59f20f7efb4b072eae03b2f1a8))
+* redact emails immediately followed by digits or underscores ([#37](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/37)) ([5c4d500](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/5c4d5006e1469d619f134a39715c24a088650292))
+* send SHA-256 digest of the session ID as [MCP] Session ID and fallback user_id ([#39](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/39)) ([bbba8f2](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/bbba8f2aa44fc1a4dbbc6d1fbed3668912a52d53))
+
 ## [0.8.0](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/compare/v0.7.0...v0.8.0) (2026-12-01)
 
 
