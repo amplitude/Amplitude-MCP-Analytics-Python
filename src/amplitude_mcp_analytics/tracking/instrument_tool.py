@@ -366,32 +366,37 @@ def instrument_tool(
         if not deps.track_tool_calls:
             return
 
-        request_payload: Any = None
-        if call_kwargs:
-            request_payload = call_kwargs
-        elif call_args:
-            request_payload = call_args[0]
-
+        request_size_bytes: int | None = None
         param_properties: dict[str, Any] | None = None
-        if not capture_resolution.disabled:
-            try:
-                params = _tool_params(handler, call_args, call_kwargs, supplied_keys)
-                if params is not None:
-                    captured = capture_param_properties(
-                        params,
-                        shape=deps.capture_param_shape,
-                        never_keys=never_keys,
-                        policy=capture,
-                        logger=logger,
-                        tool_name=meta.name,
-                    )
-                    param_properties = {**captured.tier1, **captured.tier2}
-            except Exception:  # noqa: BLE001 — capture must not change the tool result
-                logger.debug(
-                    "AmplitudeMCPAnalytics: parameter capture for '%s' failed; "
-                    "parameter properties were omitted.",
-                    meta.name,
+        try:
+            params = _tool_params(handler, call_args, call_kwargs, supplied_keys)
+            request_payload: Any = params
+            if (
+                params is None
+                and not call_kwargs
+                and call_args
+                and not _is_fastmcp_context(call_args[0])
+                and not any(isinstance(arg, Mapping) for arg in call_args)
+            ):
+                request_payload = call_args[0]
+            request_size_bytes = payload_byte_size(request_payload)
+
+            if params is not None and not capture_resolution.disabled:
+                captured = capture_param_properties(
+                    params,
+                    shape=deps.capture_param_shape,
+                    never_keys=never_keys,
+                    policy=capture,
+                    logger=logger,
+                    tool_name=meta.name,
                 )
+                param_properties = {**captured.tier1, **captured.tier2}
+        except Exception:  # noqa: BLE001 — capture must not change the tool result
+            logger.debug(
+                "AmplitudeMCPAnalytics: parameter capture for '%s' failed; "
+                "parameter properties were omitted.",
+                meta.name,
+            )
 
         # `payload_byte_size`, not plain `byte_size`: handler arguments and
         # returns are not always plain data. A low-level handler may return a
@@ -405,7 +410,7 @@ def instrument_tool(
             ctx,
             is_tool_error=is_tool_error,
             duration_ms=duration_ms,
-            request_size_bytes=payload_byte_size(request_payload),
+            request_size_bytes=request_size_bytes,
             response_size_bytes=payload_byte_size(returned) if not raised else None,
             param_properties=param_properties,
             sanitize=deps.sanitize_error_message,

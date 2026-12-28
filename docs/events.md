@@ -15,7 +15,7 @@ Amplitude SDKs on the same project.
 | Event | Fires when | Transports | Toggle |
 | -- | -- | -- | -- |
 | [`[MCP] Session Initialized`](#mcp-session-initialized) | The `initialize` handshake completes | every transport that handshakes | `autocapture.session_lifecycle` |
-| [`[MCP] Session Ended`](#mcp-session-ended) | The run settles (transport close), after an initialized session | stdio, stateful Streamable HTTP, SSE | `autocapture.session_lifecycle` |
+| [`[MCP] Session Ended`](#mcp-session-ended) | The run settles (transport close), after an initialized session | stdio, stateful Streamable HTTP (except legacy on `mcp` 2.x), SSE | `autocapture.session_lifecycle` |
 | [`[MCP] Tools Listed`](#mcp-tools-listed) | A `tools/list` request is served | all | `autocapture.tools_listed` |
 | [`[MCP] Tool Call Response`](#mcp-tool-call-response) | An instrumented tool call settles | all | `autocapture.tool_calls` |
 | [`[MCP] Tool Call Rejected`](#mcp-tool-call-rejected) | A `tools/call` request fails before any tool callback runs | all | `autocapture.tool_calls` |
@@ -234,6 +234,8 @@ Marks the end of a protocol session.
   transport closing — but only when `[MCP] Session Initialized` was emitted for
   that connection first and the transport outlives one request. Sessionless
   runs and never-initialized connections never emit it.
+  On `mcp` 2.x, legacy Streamable HTTP requests bypass `Server.run()`, so
+  they emit `[MCP] Session Initialized` but not `[MCP] Session Ended`.
 - **Transports / toggle / identity:** persistent transports only; the
   event reuses the raw client name, version, and name source resolved at the
   handshake. The initialize request's HTTP User-Agent is scoped to the start event.
@@ -307,7 +309,7 @@ The default tool-execution event — one per call of a handler wrapped with
 | `[MCP] Rationale` | string | when the host called `set_rationale` during the call, unless dropped by [`sanitize_rationale`](#redacting-mcp-rationale) | Why the agent called this tool, as supplied by the host — never sniffed out of tool inputs by the SDK. Truncated to 1000 characters, then passed through [built-in PII redaction](#redacting-mcp-rationale) |
 | `[MCP] Is Error` | boolean | always | `true` on a raised exception or an in-band `isError` result |
 | `[MCP] Response Duration` | number (ms, integer) | always | Wall-clock handler duration, rounded |
-| `[MCP] Request Size` | number (bytes) | when the call carried arguments, when serializable | Serialized byte size of the tool's arguments — the handler's keyword arguments (how FastMCP calls tools) or its first positional argument (low-level handlers). Absent for calls with no arguments |
+| `[MCP] Request Size` | number (bytes) | when an argument payload is available and serializable | Serialized byte size of the tool's arguments, excluding injected FastMCP `Context` and defaults the caller omitted. For low-level `call_tool(name, arguments)` handlers, measures the `arguments` mapping, not the tool name. An empty arguments mapping measures 2 bytes (`{}`); no argument payload means the property is omitted |
 | `[MCP] Response Size` | number (bytes) | when the handler returned, when serializable | Serialized byte size of the returned result. Absent when the handler raised |
 | `[MCP] Param Keys` | string[] | argument-taking handlers, unless shape capture is disabled | Sorted top-level identifier-like parameter keys, capped at 32. Globally/tool-excluded keys and names that are not `[A-Za-z0-9_.:\\-/]{1,64}` are omitted. An injected FastMCP `Context` is not a parameter and is omitted |
 | `[MCP] Param Count` | number | argument-taking handlers, unless shape capture is disabled | Top-level supplied key count after global/tool exclusions. Includes names omitted from `[MCP] Param Keys` |

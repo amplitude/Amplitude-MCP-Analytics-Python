@@ -188,6 +188,12 @@ async def test_measures_sizes_for_pydantic_results_and_arguments() -> None:
     assert isinstance(props["[MCP] Request Size"], int)
     assert props["[MCP] Request Size"] > 0
 
+    await wrapped(request_model)
+
+    assert _props(mock)["[MCP] Request Size"] == len(
+        request_model.model_dump_json(by_alias=True, exclude_none=True).encode("utf-8")
+    )
+
 
 @pytest.mark.anyio
 async def test_an_unserializable_argument_still_omits_the_size() -> None:
@@ -643,6 +649,7 @@ async def test_drops_an_injected_fastmcp_context_from_parameter_capture() -> Non
     assert props["[MCP] Param Keys"] == ["q"]
     assert props["[MCP] Param Shape"] == "q:str[1-32]"
     assert "secret-token-value" not in json.dumps(props)
+    assert props["[MCP] Request Size"] == len(b'{"q":"hi"}')
 
 
 @pytest.mark.anyio
@@ -658,6 +665,67 @@ async def test_omits_parameter_properties_when_the_only_argument_is_context() ->
     await wrapped(ctx=_fastmcp_context())
 
     assert "[MCP] Param Shape" not in mock.get_events(RESPONSE)[0]["event_properties"]
+    assert "[MCP] Request Size" not in _props(mock)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("as_mapping", [False, True])
+async def test_omits_request_size_for_positional_context(as_mapping: bool) -> None:
+    mock = make_mock()
+
+    async def handler(*args: Any) -> dict[str, Any]:
+        return OK
+
+    wrapped = mock.instrument_tool(handler, name="no_args")
+    bind(mock)
+
+    ctx = _fastmcp_context()
+    args = ("no_args", {"ctx": ctx}) if as_mapping else (ctx,)
+    await wrapped(*args)
+
+    assert "[MCP] Request Size" not in _props(mock)
+
+
+@pytest.mark.anyio
+async def test_request_size_is_filtered_when_parameter_capture_is_disabled() -> None:
+    mock = make_mock()
+
+    async def handler(q: str, ctx: Any, limit: int = 10) -> dict[str, Any]:
+        return OK
+
+    wrapped = mock.instrument_tool(
+        handler,
+        McpToolMeta(name="search_docs", param_capture=["nope"]),  # type: ignore[arg-type]
+    )
+    bind(mock)
+
+    await wrapped(q="é", ctx=_fastmcp_context(), limit=10)
+
+    props = _props(mock)
+    assert "[MCP] Param Count" not in props
+    assert props["[MCP] Request Size"] == len('{"q":"é"}'.encode())
+
+
+@pytest.mark.anyio
+async def test_request_size_is_measured_before_parameter_derive() -> None:
+    mock = make_mock()
+
+    async def handler(filters: dict[str, str]) -> dict[str, Any]:
+        return OK
+
+    def derive(params: Any) -> dict[str, Any]:
+        return {"hasCategory": params["filters"].pop("category") == "books"}
+
+    wrapped = mock.instrument_tool(
+        handler, name="search_docs", param_capture={"derive": derive}
+    )
+    bind(mock)
+
+    await wrapped(filters={"category": "books"})
+
+    props = _props(mock)
+    assert props["[MCP] Param: hasCategory"] is True
+    assert props["[MCP] Request Size"] == len(b'{"filters":{"category":"books"}}')
 
 
 @pytest.mark.anyio
@@ -772,6 +840,7 @@ async def test_a_capture_failure_does_not_change_the_tool_result(
     assert result == OK
     props = mock.get_events(RESPONSE)[0]["event_properties"]
     assert "[MCP] Param Shape" not in props
+    assert "[MCP] Request Size" not in props
     assert any("parameter capture for 'search_docs' failed" in r.getMessage() for r in caplog.records)
 
 
@@ -819,11 +888,13 @@ async def test_omits_signature_defaults_the_caller_filled_in() -> None:
     assert props["[MCP] Param Keys"] == ["query"]
     assert props["[MCP] Param Count"] == 1
     assert props["[MCP] Param Shape"] == "query:str[1-32]"
+    assert props["[MCP] Request Size"] == len(b'{"query":"hi"}')
 
     await wrapped(query="hi", limit=5, page=2)
     supplied = mock.get_events(RESPONSE)[1]["event_properties"]
     assert supplied["[MCP] Param Keys"] == ["limit", "page", "query"]
     assert supplied["[MCP] Param Shape"] == "limit:num;page:num;query:str[1-32]"
+    assert supplied["[MCP] Request Size"] == len(b'{"query":"hi","limit":5,"page":2}')
 
 
 @pytest.mark.anyio
@@ -905,21 +976,25 @@ async def test_call_tool_ignores_filled_defaults_and_keeps_explicit_values() -> 
     assert "limit" not in omitted_props["[MCP] Param Shape"]
     assert "tags" not in omitted_props["[MCP] Param Shape"]
     assert "opts" not in omitted_props["[MCP] Param Shape"]
+    assert omitted_props["[MCP] Request Size"] == len(b'{"query":"hi"}')
 
     explicit_props = _props(analytics, 1)
     assert explicit.isError is False
     assert explicit_props["[MCP] Param Keys"] == ["flag", "order", "query"]
     assert explicit_props["[MCP] Param Shape"] == "flag:bool;order:str[1-32];query:str[1-32]"
+    assert explicit_props["[MCP] Request Size"] == len(b'{"query":"hi","order":"asc","flag":false}')
 
     nulled_props = _props(analytics, 2)
     assert nulled.isError is False
     assert nulled_props["[MCP] Param Keys"] == ["limit", "query"]
     assert nulled_props["[MCP] Param Shape"] == "limit:null;query:str[1-32]"
+    assert nulled_props["[MCP] Request Size"] == len(b'{"query":"hi","limit":null}')
 
     empty_props = _props(analytics, 3)
     assert empty.isError is False
     assert empty_props["[MCP] Param Count"] == 0
     assert empty_props["[MCP] Param Keys"] == []
+    assert empty_props["[MCP] Request Size"] == len(b'{}')
 
 
 @pytest.mark.anyio
@@ -1025,6 +1100,7 @@ async def test_low_level_call_tool_captures_the_arguments_mapping() -> None:
     assert props["[MCP] Param Keys"] == ["query"]
     assert props["[MCP] Param Count"] == 1
     assert props["[MCP] Param Shape"] == "query:str[1-32]"
+    assert props["[MCP] Request Size"] == len(b'{"query":"hi"}')
 
 
 @pytest.mark.anyio
