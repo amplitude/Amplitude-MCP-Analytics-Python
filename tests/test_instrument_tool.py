@@ -14,6 +14,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 import anyio
@@ -36,10 +37,13 @@ from amplitude_mcp_analytics import (
     get_current_context,
     set_identity,
 )
+from amplitude_mcp_analytics.core.mcp import _request_context
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
 from conftest import server_ctx, tenant
 
 RESPONSE = "[MCP] Tool Call Response"
+TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
+META_TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
 
 OK = {"content": [{"type": "text", "text": "ok"}]}
 
@@ -58,6 +62,63 @@ def bind(mock: MockAmplitudeMCPAnalytics) -> None:
     mock._server_ctx = server_ctx(
         transport="streamable-http", identity=None, tenant=tenant()
     )
+
+
+@pytest.mark.parametrize("authenticated", [False, True])
+@pytest.mark.parametrize(
+    ("header", "meta", "expected_trace_id"),
+    [
+        (f"00-{TRACE_ID.upper()}-00f067aa0ba902b7-01", META_TRACE_ID, TRACE_ID),
+        (None, META_TRACE_ID, META_TRACE_ID),
+        ("malformed", META_TRACE_ID, META_TRACE_ID),
+        ("malformed", None, None),
+        (None, None, None),
+    ],
+)
+def test_emits_trace_id_on_stateless_tool_events(
+    authenticated: bool, header: str | None, meta: str | None, expected_trace_id: str | None
+) -> None:
+    mock = make_mock()
+    mock._server_ctx = server_ctx(transport="streamable-http", identity=None)
+    scope = (
+        {"user": SimpleNamespace(access_token=SimpleNamespace(client_id="oauth-client"))}
+        if authenticated
+        else {}
+    )
+    request = SimpleNamespace(headers={"traceparent": header} if header else {}, scope=scope)
+    request_meta = {"traceparent": f"00-{meta}-b7ad6b7169203331-01"} if meta else {}
+
+    def resolve_identity(auth_info: dict[str, Any] | None) -> SetIdentityInput:
+        if auth_info and auth_info.get("client_id") == "oauth-client":
+            return SetIdentityInput(user_id="authenticated-user")
+        return SetIdentityInput()
+
+    def handler() -> dict[str, Any]:
+        return OK
+
+    wrapped = mock.instrument_tool(handler, name="search_docs", resolve_identity=resolve_identity)
+    token = _request_context.set(SimpleNamespace(request=request, meta=request_meta))
+    try:
+        assert wrapped() == OK
+    finally:
+        _request_context.reset(token)
+
+    events = mock.get_events(RESPONSE)
+    if not authenticated and expected_trace_id is None:
+        assert not events
+        return
+
+    assert len(events) == 1
+    event = events[0]
+    assert event["user_id"] == (
+        "authenticated-user" if authenticated else f"trace:{expected_trace_id}"
+    )
+    props = event["event_properties"]
+    assert props["[MCP] Session ID"] == "no-session"
+    if expected_trace_id is None:
+        assert "[MCP] Trace ID" not in props
+    else:
+        assert props["[MCP] Trace ID"] == expected_trace_id
 
 
 @pytest.mark.anyio

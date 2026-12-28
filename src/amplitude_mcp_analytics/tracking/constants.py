@@ -85,6 +85,7 @@ EVENT_PROPERTY_KEYS: dict[str, str] = {
     "protocol_version": "[MCP] Protocol Version",
     "auth_type": "[MCP] Auth Type",
     # tool-scope reserved fields
+    "trace_id": "[MCP] Trace ID",
     "tool_name": "[MCP] Tool Name",
     "tool_owner": "[MCP] Tool Owner",
     "tool_tags": "[MCP] Tool Tags",

@@ -101,6 +101,8 @@ def ctx_to_amplitude_fields_for_tool(ctx: McpToolContext) -> AmplitudeFields:
     response_http_status = ctx.request.response_http_status if ctx.request is not None else None
     if isinstance(response_http_status, int):
         fields["response_http_status"] = response_http_status
+    if ctx.correlation is not None and ctx.correlation.trace_id is not None:
+        fields["trace_id"] = ctx.correlation.trace_id
 
     return AmplitudeFields(
         event_properties=fields,
