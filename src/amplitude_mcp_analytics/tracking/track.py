@@ -37,15 +37,17 @@ def _emit(
     properties: dict[str, Any] | None,
     options: TrackEventOptions | None,
     privacy: PrivacyConfig,
+    derived_params: dict[str, Any] | None = None,
 ) -> None:
     merged = {
         **reserved_fields_to_properties(fields.event_properties),
         **({} if options is not None and options.drop_extra_props else fields.extra_properties),
         **(properties or {}),
+        **(derived_params or {}),
     }
     event: AmplitudeEvent = {
         "event_type": event_name,
-        "event_properties": redact_freeform_properties(merged, privacy),
+        "event_properties": redact_freeform_properties(merged, privacy, derived_params),
     }
     if fields.user_id is not None:
         event["user_id"] = fields.user_id
@@ -100,6 +102,17 @@ def track_tool_event(
 ) -> None:
     """Emit a tool-scope custom event — same contract as
     :func:`track_server_event` plus the tool metadata and ``extra``."""
+    _track_tool_event_with_derived_params(amplitude, ctx, event_name, properties, options)
+
+
+def _track_tool_event_with_derived_params(
+    amplitude: AmplitudeClientLike,
+    ctx: McpToolContext,
+    event_name: str,
+    properties: dict[str, Any] | None,
+    options: TrackEventOptions | None,
+    derived_params: dict[str, Any] | None = None,
+) -> None:
     privacy = resolve_event_privacy(options)
     if not should_emit(ctx):
         return
@@ -111,6 +124,7 @@ def track_tool_event(
             properties,
             options,
             privacy,
+            derived_params,
         )
     except Exception as err:  # noqa: BLE001 — best-effort telemetry, never raises
         get_logger().warning(

@@ -8,6 +8,9 @@ fail-closed custom redaction). Phone patterns follow Amplitude-MCP-Analytics-Nod
 taken. Agent-only pieces are not ported: ``$llm_message`` chunking, content
 modes, the 100k text cap, and ``toTextSafe``.
 
+Structured credential redaction and per-call string caps follow
+Amplitude-MCP-Analytics-Node ``src/core/privacy.ts`` at ``bafecd9``.
+
 Stdlib ``re`` has no ``\\p{Script=...}``. The email letter class approximates
 Latin, Greek, and Cyrillic with Unicode ranges. Python ``\\w`` and ``\\b`` are
 Unicode, so the phone boundaries use an ASCII word class to match Node's
@@ -38,6 +41,80 @@ from ..utils.logger import get_logger
 
 REDACTED_IMAGE_PLACEHOLDER = "[base64 image redacted]"
 REDACTED_CONTENT_PLACEHOLDER = "[content redacted]"
+_REDACTED = "[REDACTED]"
+
+_SENSITIVE_KEY_WORDS = frozenset({"authorization", "secret", "password", "apikey", "cookie"})
+_TOKEN_COUNT_PREFIXES = frozenset(
+    {"input", "output", "max", "min", "total", "prompt", "completion", "cached", "reasoning", "num", "count"}
+)
+_TOKEN_COUNT_SUFFIXES = frozenset({"count", "counts", "usage", "used", "limit", "budget", "total"})
+_ACRONYM_BOUNDARY_RE = re.compile(r"([A-Z])([A-Z][a-z])")
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_KEY_DELIMITER_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _is_sensitive_key(key: str) -> bool:
+    split_case = _CAMEL_BOUNDARY_RE.sub(r"\1 \2", _ACRONYM_BOUNDARY_RE.sub(r"\1 \2", key))
+    words = _KEY_DELIMITER_RE.split(split_case.lower())
+    for index, word in enumerate(words):
+        before = words[index - 1] if index else ""
+        after = words[index + 1] if index + 1 < len(words) else ""
+        if word in _SENSITIVE_KEY_WORDS or (word == "api" and after == "key"):
+            return True
+        if (
+            word in {"token", "tokens"}
+            and before not in _TOKEN_COUNT_PREFIXES
+            and after not in _TOKEN_COUNT_SUFFIXES
+        ):
+            return True
+    return False
+
+
+_PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+_URL_CREDENTIALS_RE = re.compile(
+    r"""(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,31}://)"""
+    r"""[^\u0009-\u000d \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/?#"'<>]+@"""
+)
+_CREDENTIAL_PATTERNS = (
+    re.compile(r"(?<![A-Za-z0-9_-])(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}"),
+    re.compile(
+        r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{30,})"
+    ),
+    re.compile(r"(?<![A-Za-z0-9_-])glpat-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9-])(?:xox[abposr]|xapp)-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])", re.ASCII),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", re.ASCII),
+    re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"),
+    re.compile(r"\bBearer[ \t]+[A-Za-z0-9._~+/=-]+", re.ASCII | re.IGNORECASE),
+    re.compile(r"\b[Bb][Aa][Ss][Ii][Cc][ \t]+(?=[A-Za-z0-9+/][a-z]*[A-Z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}", re.ASCII),
+)
+
+
+def _redact_pem_blocks(text: str) -> str:
+    parts: list[str] = []
+    cursor = 0
+    in_block = False
+    for marker in _PEM_MARKER_RE.finditer(text):
+        if marker[1] == "BEGIN" and not in_block:
+            parts.extend((text[cursor:marker.start()], _REDACTED))
+            in_block = True
+        elif marker[1] == "END" and in_block:
+            cursor = marker.end()
+            in_block = False
+    if not parts:
+        return text
+    if not in_block:
+        parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _cap_string(text: str, cap: int | None) -> str:
+    if cap is None or len(text) * 2 <= cap:
+        return text
+    encoded = text.encode("utf-16-le", errors="surrogatepass")
+    if len(encoded) <= cap * 2:
+        return text
+    return encoded[:(cap - 1) * 2].decode("utf-16-le", errors="surrogatepass") + "…"
 
 # Latin (including Latin-1, so "josé" matches), Greek, and Cyrillic. Han, Kana,
 # and Hangul are absent so CJK text written against an address is not swallowed
@@ -204,7 +281,9 @@ def redact_pii_patterns(text: Any) -> Any:
     """
     if not isinstance(text, str):
         return text
-    result = text
+    result = _URL_CREDENTIALS_RE.sub(rf"\1{_REDACTED}@", _redact_pem_blocks(text))
+    for pattern in _CREDENTIAL_PATTERNS:
+        result = pattern.sub(_REDACTED, result)
     result = _EMAIL_RE.sub("[email]", result)
     result = _CREDIT_CARD_RE.sub(_redact_credit_card_candidate, result)
     # International before the domestic pattern, so `+1 (415) 555-2671` is one
@@ -305,7 +384,13 @@ class PrivacyConfig:
         result = self._apply_custom_patterns(result)
         return self._apply_custom_fn(result)
 
-    def redact_value(self, value: Any) -> Any:
+    def redact_property(self, key: object, value: Any, *, max_string_length: int | None = None) -> Any:
+        """Redact a property, including its value when its key is sensitive. @internal"""
+        if self.redact_pii and isinstance(key, str) and _is_sensitive_key(key):
+            return _REDACTED
+        return self.redact_value(value, max_string_length=max_string_length)
+
+    def redact_value(self, value: Any, *, max_string_length: int | None = None) -> Any:
         """Recursively redact a structured value.
 
         Every string leaf is run through :meth:`redact_text` and base64-image
@@ -317,19 +402,24 @@ class PrivacyConfig:
             # (`AAA` inside a PNG would otherwise survive as mixed text). Check
             # again afterwards in case a custom rule rewrote a value into one.
             if is_base64_data_url(value) or is_raw_base64(value):
-                return REDACTED_IMAGE_PLACEHOLDER
-            return redact_base64_content(self.redact_text(value))
+                text = REDACTED_IMAGE_PLACEHOLDER
+            else:
+                text = redact_base64_content(self.redact_text(value))
+            return _cap_string(text, max_string_length)
 
         if isinstance(value, dict):
-            return {key: self.redact_value(item) for key, item in value.items()}
+            return {
+                key: self.redact_property(key, item, max_string_length=max_string_length)
+                for key, item in value.items()
+            }
 
         if isinstance(value, list):
-            return [self.redact_value(item) for item in value]
+            return [self.redact_value(item, max_string_length=max_string_length) for item in value]
 
         # Tuples show up in Python where Node would have seen an array. Rebuild
         # them so a tuple of free-form strings is not a hole in redaction.
         if isinstance(value, tuple):
-            return tuple(self.redact_value(item) for item in value)
+            return tuple(self.redact_value(item, max_string_length=max_string_length) for item in value)
 
         return value
 

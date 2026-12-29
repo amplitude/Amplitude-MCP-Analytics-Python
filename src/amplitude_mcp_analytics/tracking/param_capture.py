@@ -1,8 +1,9 @@
-"""Content-free tool-parameter capture for ``[MCP] Tool Call Response``.
+"""Tool-parameter capture for ``[MCP] Tool Call Response``.
 
 Ported from Amplitude-MCP-Analytics-Node ``src/tracking/param-capture.ts``
 at commit ``d5c7eaf`` (v0.5.1). Wire strings, caps, the SHA-256 fingerprint,
-and exclusion semantics match that module. Selecting the argument object
+and exclusion semantics match that module. Structured derived values follow
+``bafecd9``. Selecting the argument object
 (keyword arguments versus a positional mapping, dropping an injected FastMCP
 ``Context``, and dropping signature defaults) is the caller's job. @internal
 """
@@ -19,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
+from ..core.privacy import PrivacyConfig
 from .constants import EVENT_PROPERTY_KEYS as K
 
 __all__ = [
@@ -35,7 +37,7 @@ _DERIVED_PARAM_MAX = 8
 _DERIVED_VALUE_MAX = 256
 _TRUNCATION_MARKER = "…"
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9_.:\-/]{1,64}$")
-_UNSAFE_DERIVED_TEXT = re.compile(r"""[@\n\r"']""")
+_DEFAULT_PRIVACY = PrivacyConfig()
 
 ParamDerive = Callable[[Mapping[str, Any]], Any]
 
@@ -128,6 +130,7 @@ def capture_param_properties(
     policy: ResolvedToolParamCapture | None,
     logger: logging.Logger,
     tool_name: str,
+    privacy: PrivacyConfig | None = None,
 ) -> CapturedParamProperties:
     """Derive bounded parameter metadata. No exception from parameter inspection
     or a consumer callback is allowed to escape into the instrumented handler.
@@ -148,6 +151,7 @@ def capture_param_properties(
             policy.derive if policy else None,
             logger,
             tool_name,
+            privacy if privacy is not None else _DEFAULT_PRIVACY,
         ),
     )
 
@@ -278,6 +282,7 @@ def _derive_metadata_properties(
     derive: ParamDerive | None,
     logger: logging.Logger,
     tool_name: str,
+    privacy: PrivacyConfig,
 ) -> dict[str, Any]:
     if derive is None:
         return {}
@@ -300,22 +305,37 @@ def _derive_metadata_properties(
             break
         if key in excluded or _SAFE_IDENTIFIER.fullmatch(key) is None:
             continue
-        value = _unwrap_enum(values[key])
-        if not _is_safe_derived_value(value):
+        value = _normalize_derived_value(values[key], set())
+        if value is _undefined:
             continue
-        properties[f"[MCP] Param: {key}"] = value
+        properties[f"[MCP] Param: {key}"] = privacy.redact_property(
+            key, value, max_string_length=_DERIVED_VALUE_MAX
+        )
     return properties
 
 
-def _is_safe_derived_value(value: Any) -> bool:
-    if isinstance(value, bool):
-        return True
-    if isinstance(value, int):
-        return True
+def _normalize_derived_value(value: Any, ancestors: set[int]) -> Any:
+    value = _unwrap_enum(value)
+    if isinstance(value, (str, bool, int)):
+        return value
     if isinstance(value, float):
-        return math.isfinite(value)
-    return (
-        isinstance(value, str)
-        and _js_length(value) <= _DERIVED_VALUE_MAX
-        and _UNSAFE_DERIVED_TEXT.search(value) is None
-    )
+        return value if math.isfinite(value) else _undefined
+    if type(value) not in (dict, list, tuple) or id(value) in ancestors:
+        return _undefined
+
+    ancestors.add(id(value))
+    try:
+        if isinstance(value, dict):
+            return {
+                key: normalized
+                for key, item in value.items()
+                if isinstance(key, str)
+                and (normalized := _normalize_derived_value(item, ancestors)) is not _undefined
+            }
+        return [
+            normalized
+            for item in value
+            if (normalized := _normalize_derived_value(item, ancestors)) is not _undefined
+        ]
+    finally:
+        ancestors.remove(id(value))

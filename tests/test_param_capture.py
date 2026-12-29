@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -213,17 +214,15 @@ class TestTier1Shape:
         result = capture({"q": emoji})
         assert result.tier1["[MCP] Param Shape"] == "q:str[33-256]"
 
-        capped = "a" * 255 + "👍"
-        assert len(capped) == 256
-        dropped = capture(
+        over_cap = "a" * 255 + "👍"
+        assert len(over_cap) == 256
+        truncated = capture(
             {},
-            policy=ResolvedToolParamCapture(derive=lambda _params: {"note": capped}),
+            policy=ResolvedToolParamCapture(derive=lambda _params: {"note": over_cap}),
         )
-        assert dropped.tier2 == {}
+        assert truncated.tier2 == {"[MCP] Param: note": "a" * 255 + "…"}
 
     def test_unwraps_enum_members_for_shape_and_route(self) -> None:
-        from enum import Enum
-
         class Action(str, Enum):
             LIST = "list"
 
@@ -262,7 +261,7 @@ class TestTier2Derived:
             "[MCP] Param: range": 30,
         }
 
-    def test_drops_unsafe_values_keys_and_non_scalars(self) -> None:
+    def test_redacts_and_caps_derived_values_but_omits_unsafe_and_excluded_keys(self) -> None:
         def derive(_params: Any) -> dict[str, Any]:
             return {
                 "email": "user@example.com",
@@ -270,7 +269,7 @@ class TestTier2Derived:
                 "doubleQuote": 'say "hello"',
                 "singleQuote": "say 'hello'",
                 "tooLong": "x" * 257,
-                "object": {"unsafe": True},
+                "object": {"unsafe": True, "apiKey": "opaque", "list": ("nested@example.com", "y" * 300)},
                 "excluded": True,
                 "x" * 65: True,
                 "safe": "ok",
@@ -280,7 +279,40 @@ class TestTier2Derived:
             {},
             policy=ResolvedToolParamCapture(never=("excluded",), derive=derive),
         )
-        assert result.tier2 == {"[MCP] Param: safe": "ok"}
+        assert result.tier2 == {
+            "[MCP] Param: doubleQuote": 'say "hello"',
+            "[MCP] Param: email": "[email]",
+            "[MCP] Param: newline": "hello\nworld",
+            "[MCP] Param: object": {"unsafe": True, "apiKey": "[REDACTED]", "list": ["[email]", "y" * 255 + "…"]},
+            "[MCP] Param: safe": "ok",
+            "[MCP] Param: singleQuote": "say 'hello'",
+            "[MCP] Param: tooLong": "x" * 255 + "…",
+        }
+
+    def test_omits_unsupported_values_and_cycles_and_unwraps_enums(self) -> None:
+        class Value(Enum):
+            LABEL = "user@example.com"
+
+        circular: dict[str, object] = {"kept": True}
+        circular["self"] = circular
+        result = capture(
+            {},
+            policy=ResolvedToolParamCapture(
+                derive=lambda _params: {
+                    "circular": circular, "emptyList": [], "emptyObject": {}, "emptyString": "",
+                    "list": [None, Value.LABEL, float("inf")], "password": "opaque",
+                    "fn": lambda: 1, "none": None, "set": {1},
+                }
+            ),
+        )
+        assert result.tier2 == {
+            "[MCP] Param: circular": {"kept": True},
+            "[MCP] Param: emptyList": [],
+            "[MCP] Param: emptyObject": {},
+            "[MCP] Param: emptyString": "",
+            "[MCP] Param: list": ["[email]"],
+            "[MCP] Param: password": "[REDACTED]",
+        }
 
     def test_drops_nan_and_infinity(self) -> None:
         result = capture(

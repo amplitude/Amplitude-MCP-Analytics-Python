@@ -790,6 +790,29 @@ async def test_request_size_is_measured_before_parameter_derive() -> None:
 
 
 @pytest.mark.anyio
+async def test_derived_params_use_configured_redaction_once() -> None:
+    mock = make_mock(MCPAnalyticsConfig(redact_pii=False, custom_redaction_fn=lambda text: f"*{text}"))
+
+    async def handler(q: str) -> dict[str, Any]:
+        return OK
+
+    wrapped = mock.instrument_tool(
+        handler,
+        McpToolMeta(
+            name="search_docs",
+            extra={"[MCP] Param: details": "shadowed", "note": "other content"},
+            param_capture={"derive": lambda _params: {"details": ["user@example.com", "x" * 256]}},
+        ),
+    )
+    bind(mock)
+
+    assert await wrapped(q="private search") == OK
+    props = _props(mock)
+    assert props["[MCP] Param: details"] == ["*user@example.com", "*" + "x" * 254 + "…"]
+    assert props["note"] == "*other content"
+
+
+@pytest.mark.anyio
 async def test_can_disable_shape_capture_while_retaining_an_opted_in_derive() -> None:
     mock = make_mock(MCPAnalyticsConfig(param_capture={"shape": False}))
 

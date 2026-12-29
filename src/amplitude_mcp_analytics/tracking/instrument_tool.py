@@ -368,6 +368,7 @@ def instrument_tool(
 
         request_size_bytes: int | None = None
         param_properties: dict[str, Any] | None = None
+        derived_param_properties: dict[str, Any] | None = None
         try:
             params = _tool_params(handler, call_args, call_kwargs, supplied_keys)
             request_payload: Any = params
@@ -389,8 +390,10 @@ def instrument_tool(
                     policy=capture,
                     logger=logger,
                     tool_name=meta.name,
+                    privacy=deps.privacy,
                 )
-                param_properties = {**captured.tier1, **captured.tier2}
+                param_properties = captured.tier1
+                derived_param_properties = captured.tier2
         except Exception:  # noqa: BLE001 — capture must not change the tool result
             logger.debug(
                 "AmplitudeMCPAnalytics: parameter capture for '%s' failed; "
@@ -413,6 +416,7 @@ def instrument_tool(
             request_size_bytes=request_size_bytes,
             response_size_bytes=payload_byte_size(returned) if not raised else None,
             param_properties=param_properties,
+            derived_param_properties=derived_param_properties,
             sanitize=deps.sanitize_error_message,
             privacy=deps.privacy,
         )

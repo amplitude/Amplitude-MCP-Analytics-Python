@@ -22,7 +22,7 @@ from ..constants import (
     EVENT_PROPERTY_KEYS as K,
 )
 from ..sanitize_error_message import sanitize_error_message
-from ..track import track_server_event, track_tool_event
+from ..track import _track_tool_event_with_derived_params, track_server_event
 from ..types import TrackEventOptions
 
 __all__ = [
@@ -123,6 +123,7 @@ def emit_tool_call_response(
     request_size_bytes: int | None = None,
     response_size_bytes: int | None = None,
     param_properties: dict[str, Any] | None = None,
+    derived_param_properties: dict[str, Any] | None = None,
     sanitize: ErrorMessageSanitizer | None = None,
     privacy: PrivacyConfig | None = None,
 ) -> None:
@@ -154,7 +155,9 @@ def emit_tool_call_response(
         if ctx.error.http_status is not None:
             properties[K["error_http_status"]] = ctx.error.http_status
 
-    track_tool_event(amplitude, ctx, TOOL_CALL_RESPONSE, properties, _options(privacy))
+    _track_tool_event_with_derived_params(
+        amplitude, ctx, TOOL_CALL_RESPONSE, properties, _options(privacy), derived_param_properties
+    )
 
 
 def emit_tool_call_rejected(

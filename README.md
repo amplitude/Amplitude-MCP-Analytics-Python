@@ -384,7 +384,7 @@ route is `route=list` rather than `route=Action.LIST`.
 
 Multiplexed tools can include a safe route value in the shape (`route_key` is
 for small schema enums — string, finite number, or boolean — not `user_id`-
-style fields). Tools can also opt into bounded scalar facts derived from
+style fields). Tools can also opt into derived facts from
 their inputs:
 
 ```python
@@ -405,10 +405,13 @@ async def manage_items(action: str, items: list[str]) -> str:
 ```
 
 Derived facts are emitted as `[MCP] Param: <key>`. The SDK accepts at most eight
-per tool call and drops non-scalars, non-finite numbers, long strings, unsafe
-property names, and strings containing email or free-text indicators such as
-`@`, quotes, or newlines. `never` applies to both input keys and those derived
-fact names. A raising `derive` callback is ignored and never affects the tool
+per tool call with identifier-like names and supports strings, finite numbers,
+booleans, dictionaries, lists, and tuples. Unsupported values are omitted.
+Derived values use the SDK’s [redaction policy](#privacy-and-redaction); after
+redaction, each string is capped at 256 UTF-16 code units, including the final
+`…` if truncated. Only derive content you intend to send: quotes and newlines
+are not dropped. `never` applies to both input keys and derived fact names.
+A raising `derive` callback is ignored and never affects the tool
 response. A mistyped opt-in field (`route_key`, `derive`, `never`) logs a
 warning and is ignored; default shape capture still runs. Only a non-object
 `param_capture` disables capture for that tool.
@@ -573,8 +576,11 @@ By default the SDK redacts personally identifiable information from the
 - opt-in derived `[MCP] Param:` values
 
 The built-in patterns cover emails, phone numbers (including international
-`+` numbers), credit cards, SSNs, and IPv4/IPv6 addresses. A value that is
-entirely a base64-encoded image is replaced with `[base64 image redacted]`.
+`+` numbers), credit cards, SSNs, and IPv4/IPv6 addresses. Recognized credential
+formats (including PEM private keys, URL credentials, and common provider
+tokens) and values under sensitive keys such as `Authorization`, `api_key`, and
+`access_token` are masked with `[REDACTED]`. A value that is entirely a
+base64-encoded image is replaced with `[base64 image redacted]`.
 
 Identity and dimension fields such as user id, device id, group, server and
 tool names, and error type do not go through free-form redaction, which would
