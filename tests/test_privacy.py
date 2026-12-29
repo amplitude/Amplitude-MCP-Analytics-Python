@@ -231,14 +231,21 @@ class TestPrivacyConfig:
         assert redact_pii_patterns("key: -----BEGIN PRIVATE KEY-----\nnot-a-real-key") == "key: [REDACTED]"
         assert redact_pii_patterns("") == ""
 
+    def test_redacts_credential_like_emails_without_affecting_url_userinfo(self) -> None:
+        assert redact_pii_patterns("sk_live_1234567890abcdef@example.com https://user:pass@host") == (
+            "[email] https://[REDACTED]@host"
+        )
+
     def test_caps_utf16_strings_after_redaction(self) -> None:
         privacy = PrivacyConfig(custom_redaction_patterns=["sensitive"])
         redacted = privacy.redact_value(
             ["", "sensitive", {"note": "sensitive and more", "emoji": "x😀" * 5}],
             max_string_length=12,
         )
-        assert redacted == ["", "[REDACTED]", {"note": "[REDACTED] …", "emoji": "x😀" * 3 + "x\ud83d…"}]
+        assert redacted == ["", "[REDACTED]", {"note": "[REDACTED] …", "emoji": "x😀" * 3 + "x…"}]
         assert privacy.redact_value(redacted, max_string_length=12) == redacted
+        assert privacy.redact_value("abc😀def", max_string_length=6) == "abc😀…"
+        assert privacy.redact_value("abc😀", max_string_length=5) == "abc😀"
 
     def test_detects_base64_after_custom_redaction(self) -> None:
         privacy = PrivacyConfig(custom_redaction_fn=lambda _text: PNG_BASE64)

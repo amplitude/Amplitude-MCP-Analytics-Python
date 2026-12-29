@@ -111,10 +111,15 @@ def _redact_pem_blocks(text: str) -> str:
 def _cap_string(text: str, cap: int | None) -> str:
     if cap is None or len(text) * 2 <= cap:
         return text
-    encoded = text.encode("utf-16-le", errors="surrogatepass")
-    if len(encoded) <= cap * 2:
-        return text
-    return encoded[:(cap - 1) * 2].decode("utf-16-le", errors="surrogatepass") + "…"
+    units = 0
+    end = 0
+    for index, char in enumerate(text):
+        units += 2 if ord(char) > 0xFFFF else 1
+        if units <= cap - 1:
+            end = index + 1
+        if units > cap:
+            return text[:end] + "…"
+    return text
 
 # Latin (including Latin-1, so "josé" matches), Greek, and Cyrillic. Han, Kana,
 # and Hangul are absent so CJK text written against an address is not swallowed
@@ -282,9 +287,9 @@ def redact_pii_patterns(text: Any) -> Any:
     if not isinstance(text, str):
         return text
     result = _URL_CREDENTIALS_RE.sub(rf"\1{_REDACTED}@", _redact_pem_blocks(text))
+    result = _EMAIL_RE.sub("[email]", result)
     for pattern in _CREDENTIAL_PATTERNS:
         result = pattern.sub(_REDACTED, result)
-    result = _EMAIL_RE.sub("[email]", result)
     result = _CREDIT_CARD_RE.sub(_redact_credit_card_candidate, result)
     # International before the domestic pattern, so `+1 (415) 555-2671` is one
     # token instead of a leftover `+1` plus a domestic match.
