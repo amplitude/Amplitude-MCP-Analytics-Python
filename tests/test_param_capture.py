@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict, UserDict, namedtuple
 from enum import Enum
 from typing import Any
 
@@ -313,6 +314,34 @@ class TestTier2Derived:
             "[MCP] Param: list": ["[email]"],
             "[MCP] Param: password": "[REDACTED]",
         }
+
+    def test_normalizes_mapping_and_sequence_subclasses(self) -> None:
+        class Values(list[object]):
+            pass
+
+        pair = namedtuple("Pair", "name count")
+        mapping: UserDict[str, object] = UserDict({
+            "details": OrderedDict([("api_key", "opaque")]),
+            "tuple": pair("user@example.com", 3),
+            "list": Values(["user@example.com", None]),
+            "empty": OrderedDict(),
+        })
+        mapping["self"] = mapping
+        result = capture(
+            {}, policy=ResolvedToolParamCapture(derive=lambda _params: {"meta": mapping})
+        )
+        normalized = result.tier2["[MCP] Param: meta"]
+
+        assert normalized == {
+            "details": {"api_key": "[REDACTED]"},
+            "tuple": ["[email]", 3],
+            "list": ["[email]"],
+            "empty": {},
+        }
+        assert type(normalized) is dict
+        assert type(normalized["details"]) is dict
+        assert type(normalized["tuple"]) is list
+        assert type(normalized["list"]) is list
 
     def test_drops_nan_and_infinity(self) -> None:
         result = capture(

@@ -320,12 +320,12 @@ def _normalize_derived_value(value: Any, ancestors: set[int]) -> Any:
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else _undefined
-    if type(value) not in (dict, list, tuple) or id(value) in ancestors:
+    if not isinstance(value, (Mapping, list, tuple)) or id(value) in ancestors:
         return _undefined
 
     ancestors.add(id(value))
     try:
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             return {
                 key: normalized
                 for key, item in value.items()
