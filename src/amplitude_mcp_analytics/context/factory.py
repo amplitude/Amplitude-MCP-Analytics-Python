@@ -10,6 +10,7 @@ from ..errors import McpToolError
 from .types import (
     McpAnchor,
     McpClientInfo,
+    McpCorrelation,
     McpIdentity,
     McpRequestInfo,
     McpServerContext,
@@ -36,6 +37,7 @@ def create_server_context(
     extra: dict[str, Any] | None = None,
     emit_anonymous_event: bool | None = None,
     sanitize_rationale: Callable[[str], str | None] | None = None,
+    correlation: McpCorrelation | None = None,
 ) -> McpServerContext:
     """Build a server-scope context, flooring identity/anchor when unset.
     ``server`` and ``transport`` are required."""
@@ -51,6 +53,7 @@ def create_server_context(
         extra=extra,
         emit_anonymous_event=emit_anonymous_event,
         sanitize_rationale=sanitize_rationale,
+        correlation=correlation,
     )
 
 
@@ -76,6 +79,7 @@ def create_tool_context(
         extra=base.extra,
         emit_anonymous_event=base.emit_anonymous_event,
         sanitize_rationale=base.sanitize_rationale,
+        correlation=base.correlation,
     )
     return McpToolContext(
         tenant=floored.tenant,
@@ -89,6 +93,7 @@ def create_tool_context(
         extra=floored.extra,
         emit_anonymous_event=floored.emit_anonymous_event,
         sanitize_rationale=floored.sanitize_rationale,
+        correlation=floored.correlation,
         tool=tool,
         request=request,
         error=error,

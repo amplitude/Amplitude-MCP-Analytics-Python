@@ -122,8 +122,10 @@ The trace anchor reads the standard `traceparent` HTTP header first and
 `_meta.traceparent` second, so a normally propagated W3C trace context
 correlates without the client doing anything MCP-specific. Only a
 fully-valid `traceparent` counts (`version-traceid-parentid-flags`, all hex,
-no all-zero trace or parent id); a malformed one is treated as absent rather
-than anchored on.
+no `ff` version or all-zero trace or parent id); a malformed header falls
+back to `_meta.traceparent`. Tool-scope events include the resulting lowercase
+trace id as `[MCP] Trace ID`, even when an explicit `user_id` or a transport
+session id is available.
 
 A session id is never assumed or fabricated — its absence is what selects the
 stateless branch. One host escape hatch: a session id bound via
@@ -303,6 +305,7 @@ The default tool-execution event — one per call of a handler wrapped with
 | Property | Type | Present | Value |
 | -- | -- | -- | -- |
 | `[MCP] Tool Name` | string | always | `name` from the tool metadata |
+| `[MCP] Trace ID` | string | when valid W3C trace context is propagated | The 32-character lowercase hexadecimal trace id |
 | `[MCP] Tool Owner` | string | when set | `owner` from the tool metadata |
 | `[MCP] Tool Tags` | string[] | when set, non-empty | `tags` from the tool metadata (`meta`) |
 | `[MCP] Tool Category` | string | when set, non-empty | `category` from the tool metadata (`meta`) |
@@ -840,5 +843,6 @@ default events plus custom events emitted through `track_server_event` /
 | `[MCP] Tool Names Truncated` | boolean | `Tools Listed` (only when truncated) |
 | `[MCP] Tool Owner` | string | Tool-scope (when set) |
 | `[MCP] Tool Tags` | string[] | Tool-scope (when set) |
+| `[MCP] Trace ID` | string | Tool-scope (when valid W3C trace context is propagated) |
 | `[MCP] Transport` | string | All |
 | `[MCP] User Agent` | string | All (when available) |

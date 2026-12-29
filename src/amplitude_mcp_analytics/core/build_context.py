@@ -32,6 +32,7 @@ from ..context.types import (
     IdentityResolver,
     McpAnchor,
     McpClientInfo,
+    McpCorrelation,
     McpRequestInfo,
     McpServerContext,
     McpToolContext,
@@ -206,6 +207,10 @@ def _request_traceparent(request_context: Any | None) -> Any:
     return request_meta_value(request_context, "traceparent")
 
 
+def _resolve_correlation(traceparent: object) -> McpCorrelation:
+    return McpCorrelation(trace_id=_parse_trace_id(traceparent))
+
+
 def _resolve_anchor(
     transport: str,
     session_id: str | None,
@@ -327,11 +332,12 @@ def build_server_context(
     if request_context is None:
         request_context = current_request_context()
 
+    traceparent = _request_traceparent(request_context)
     resolved_anchor = _resolve_anchor(
         server_ctx.transport,
         _request_session_id(request_context, scope_session_id),
         server_ctx.anchor,
-        _request_traceparent(request_context),
+        traceparent,
     )
 
     auth_info = request_auth_info(request_context)
@@ -347,6 +353,7 @@ def build_server_context(
         server=server_ctx.server,
         transport=server_ctx.transport,
         anchor=resolved_anchor,
+        correlation=_resolve_correlation(traceparent),
         protocol_version=(
             _resolve_protocol_version(request_context) or client_string(server_ctx.protocol_version)
         ),

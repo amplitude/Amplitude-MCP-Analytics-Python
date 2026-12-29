@@ -154,6 +154,11 @@ class McpServerInfo:
 
 
 @dataclass
+class McpCorrelation:
+    trace_id: str | None = None
+
+
+@dataclass
 class McpServerContext:
     """Server/connection-scope context — the base every event shares."""
 
@@ -181,6 +186,7 @@ class McpServerContext:
     lowered from the ctx by both the default tool event and every tool-scope
     custom event, and the ctx is the one seam all of them share. ``None`` means
     pass-through. Internal."""
+    correlation: McpCorrelation | None = field(default=None, kw_only=True)
 
 
 class ToolParamCapture(TypedDict, total=False):

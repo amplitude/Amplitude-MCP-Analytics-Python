@@ -258,6 +258,10 @@ a transport session id, or a propagated W3C trace context), the SDK emits
 accurate aggregate-only data under a synthetic `device_id` derived from that
 anchor — never a polluting placeholder, never a fabricated user.
 
+Tool-scope events include `[MCP] Trace ID` when valid W3C trace context is
+propagated, even when you supply a `user_id`. A valid HTTP `traceparent` header
+takes precedence over `_meta.traceparent`.
+
 If there is no anchor either — the fully stateless case with no identity and no
 tenant — each request would mint a brand-new random `device_id` with no
 cross-call stitching, so those events are **dropped by default** rather than
