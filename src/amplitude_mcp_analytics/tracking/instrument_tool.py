@@ -50,6 +50,7 @@ from ..context.types import (
 from ..context.vars import _context_var
 from ..core.build_context import build_tool_context
 from ..core.identity import ServerIdentity
+from ..core.model_tool_param import enable_model_param, reported_model
 from ..core.privacy import PrivacyConfig
 from ..core.serialize import payload_byte_size
 from ..core.tool_call_hook import mark_tool_call_dispatched
@@ -87,6 +88,7 @@ class InstrumentToolDependencies:
     floor and emit."""
 
     track_tool_calls: bool = True
+    capture_model: bool = False
     """Whether to emit the default ``[MCP] Tool Call Response`` event. When
     ``False``, the wrapper still builds and runs under ``ctx`` (so custom
     events and ``set_identity`` work), but emits no default event."""
@@ -284,6 +286,8 @@ def instrument_tool(
             continuation,
         )
 
+    model_marker: object | None = None
+
     def _begin() -> tuple[McpToolContext | None, float, frozenset[str] | None]:
         nonlocal warned_unbound
         # This request reached a tool callback, so the `tools/call` rejection
@@ -311,6 +315,7 @@ def instrument_tool(
             return None, 0.0, supplied_keys
 
         start = time.perf_counter()
+        reported = reported_model.get()
         ctx = build_tool_context(
             server_ctx,
             meta,
@@ -327,6 +332,11 @@ def instrument_tool(
                 deps.get_server_identity() if deps.get_server_identity is not None else None
             ),
             logger=deps.logger,
+            self_reported_model=(
+                reported[1]
+                if supplied_keys is not None and reported is not None and reported[0] is model_marker
+                else None
+            ),
         )
         return ctx, start, supplied_keys
 
@@ -441,6 +451,8 @@ def instrument_tool(
             )
             return result
 
+        if deps.capture_model:
+            model_marker = enable_model_param(async_wrapped)
         return async_wrapped
 
     @functools.wraps(handler)
@@ -465,4 +477,6 @@ def instrument_tool(
         )
         return result
 
+    if deps.capture_model:
+        model_marker = enable_model_param(sync_wrapped)
     return sync_wrapped

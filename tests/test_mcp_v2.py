@@ -463,7 +463,14 @@ async def test_http_evidence_and_concurrent_request_isolation() -> None:
             request_id=name,
             meta={"io.modelcontextprotocol/clientInfo": {"name": name}},
             protocol_version="2026-07-28",
-            request=SimpleNamespace(headers={}, query_params={}),
+            auth_info=(
+                {"client_id": "test-client", "scopes": "write read", "token": "synthetic-token"}
+                if name == "one" else None
+            ),
+            request=SimpleNamespace(
+                headers={"Authorization": "Basic synthetic-basic"} if name == "two" else {},
+                query_params={},
+            ),
         )
 
         async def next_(ctx: Any) -> Any:
@@ -479,6 +486,14 @@ async def test_http_evidence_and_concurrent_request_isolation() -> None:
     events = a.get_events(LISTED)
     assert {e["event_properties"]["[MCP] Client Name"] for e in events} == {"one", "two"}
     assert all(e["event_properties"]["[MCP] Transport"] == "streamable-http" for e in events)
+    by_client = {e["event_properties"]["[MCP] Client Name"]: e["event_properties"] for e in events}
+    assert by_client["one"]["[MCP] Auth Type"] == "oauth"
+    assert by_client["one"]["[MCP] OAuth Client ID"] == "test-client"
+    assert by_client["one"]["[MCP] OAuth Scopes"] == ["read", "write"]
+    assert by_client["two"]["[MCP] Auth Type"] == "basic"
+    assert "[MCP] OAuth Scopes" not in by_client["two"]
+    assert "[MCP] OAuth Client ID" not in by_client["two"]
+    assert "synthetic-token" not in repr(events) and "synthetic-basic" not in repr(events)
     assert not a.get_events(INITIALIZED)
     assert not a.get_events(ENDED)
 

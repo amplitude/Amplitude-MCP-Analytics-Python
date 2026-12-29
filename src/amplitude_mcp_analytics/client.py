@@ -481,6 +481,7 @@ class AmplitudeMCPAnalytics:
                 ),
                 resolve_identity=resolve_identity,
                 track_tool_calls=self.config.autocapture.tool_calls,
+                capture_model=self.config.capture_model,
                 sanitize_error_message=self.config.sanitize_error_message,
                 privacy=self._privacy,
                 capture_param_shape=self.config.param_capture.shape,
@@ -802,10 +803,19 @@ class AmplitudeMCPAnalytics:
             # Default server connection / capability events (opt-out via
             # config). Re-asserted at every run so handlers registered after
             # instrument_server are caught.
-            if self.config.autocapture.tools_listed:
-                install_tools_list_hook(low_level, on_tools_listed)
-            if self.config.autocapture.tool_calls:
-                install_tool_call_hook(low_level, on_tool_call_settled)
+            model_manager = tool_manager if self.config.capture_model else None
+            if self.config.autocapture.tools_listed or model_manager is not None:
+                install_tools_list_hook(
+                    low_level,
+                    on_tools_listed if self.config.autocapture.tools_listed else None,
+                    tool_manager=model_manager,
+                )
+            if self.config.autocapture.tool_calls or model_manager is not None:
+                install_tool_call_hook(
+                    low_level,
+                    on_tool_call_settled if self.config.autocapture.tool_calls else None,
+                    tool_manager=model_manager,
+                )
 
         def on_initialized(scope: ServerScope, request_context: Any | None = None) -> None:
             if not self.config.autocapture.session_lifecycle or scope.ctx is None:
@@ -815,7 +825,12 @@ class AmplitudeMCPAnalytics:
                 return
             # Keep request-local attribution out of the connection fallback.
             scope.ctx = replace(
-                ctx, client=scope.ctx.client, protocol_version=scope.ctx.protocol_version,
+                ctx,
+                client=scope.ctx.client,
+                protocol_version=scope.ctx.protocol_version,
+                auth_type=scope.ctx.auth_type,
+                oauth_scopes=None,
+                oauth_resource=None,
             )
             if scope.transport_persists:
                 peer = ctx.client or McpClientInfo()
@@ -845,6 +860,7 @@ class AmplitudeMCPAnalytics:
             install_v2_observer(
                 low_level,
                 tool_manager=tool_manager,
+                capture_model=self.config.capture_model,
                 make_scope=make_scope,
                 on_initialized=on_initialized,
                 on_ended=on_ended,

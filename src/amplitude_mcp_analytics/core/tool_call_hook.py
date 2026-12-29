@@ -94,7 +94,7 @@ async def observe_tool_call(
     name: Any,
     arguments: Any,
     call: Callable[[], Awaitable[Any]],
-    on_settled: Callable[[dict[str, Any]], None],
+    on_settled: Callable[[dict[str, Any]], None] | None,
 ) -> Any:
     """Observe one dispatch without depending on protocol request types. @internal"""
     start = time.perf_counter()
@@ -105,6 +105,8 @@ async def observe_tool_call(
     token = _dispatch_marker.set(marker)
 
     def report(result: Any = None, error: Any = None) -> None:
+        if on_settled is None:
+            return
         try:
             on_settled({
                 "tool_name": name if isinstance(name, str) else None,
@@ -129,7 +131,9 @@ async def observe_tool_call(
 
 def install_tool_call_hook(
     server: Any,
-    on_settled: Callable[[dict[str, Any]], None],
+    on_settled: Callable[[dict[str, Any]], None] | None,
+    *,
+    tool_manager: Any = None,
 ) -> None:
     """Wrap the server's registered ``tools/call`` handler so each request
     reports its outcome (success or failure) to ``on_settled``. The handler's
@@ -143,6 +147,7 @@ def install_tool_call_hook(
     @internal
     """
     from .mcp import mcp_types
+    from .model_tool_param import reported_model, split_model_param
 
     handlers = getattr(server, "request_handlers", None)
     if not isinstance(handlers, dict):
@@ -156,14 +161,21 @@ def install_tool_call_hook(
     @functools.wraps(original)
     async def wrapped(req: Any, *args: Any, **kwargs: Any) -> Any:
         params = getattr(req, "params", None)
+        name, arguments = getattr(params, "name", None), getattr(params, "arguments", None)
+        model_param = split_model_param(tool_manager, name, arguments)
+        model = None
+        if params is not None and model_param is not None:
+            arguments, model = model_param
+            req = req.model_copy(update={"params": params.model_copy(update={"arguments": arguments})})
 
         async def call() -> Any:
             return await original(req, *args, **kwargs)
 
-        return await observe_tool_call(
-            getattr(params, "name", None), getattr(params, "arguments", None),
-            call, on_settled,
-        )
+        token = reported_model.set(model)
+        try:
+            return await observe_tool_call(name, arguments, call, on_settled)
+        finally:
+            reported_model.reset(token)
 
     setattr(wrapped, _WRAPPED_ATTR, True)
     handlers[request_type] = wrapped

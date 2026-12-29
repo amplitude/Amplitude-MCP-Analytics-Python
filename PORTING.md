@@ -19,6 +19,16 @@ Both SDKs prefer a valid HTTP `traceparent` header over `_meta.traceparent`,
 require the same four-field W3C format, and emit the lowercase trace id as
 `[MCP] Trace ID` on tool-scope events (Node commit `44c0309`).
 
+Node commit `008e835` adds request-local model attribution and OAuth properties.
+Python uses the same property names, model source labels, and precedence for
+the shared request inputs. FastMCP uses the v1 handler registry; MCPServer uses
+the v2 request middleware. Both add the synthetic `llm_model` only to the
+advertised schema of instrumented tools, not the validation schema. Python
+reads passive model metadata from `_meta`, as exposed by its MCP SDK. Model
+self-reporting is unverified; set `capture_model=False` before submitting to
+the ChatGPT or Claude app directories. OAuth auth claims come from the Python
+MCP SDK's request/ASGI context, with credentials excluded.
+
 Shared test vector:
 
 - Raw session ID: `3fa85f64-5717-4562-b3fc-2c963f66afa6`

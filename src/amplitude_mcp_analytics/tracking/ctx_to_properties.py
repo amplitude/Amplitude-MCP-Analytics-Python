@@ -46,6 +46,8 @@ def ctx_to_amplitude_fields(ctx: McpServerContext) -> AmplitudeFields:
         ("client_version", client_string(client.version)),
         ("user_agent", client_string(client.user_agent)),
         ("oauth_client_id", client_string(client.oauth_client_id)),
+        ("oauth_scopes", ctx.oauth_scopes),
+        ("oauth_resource", ctx.oauth_resource),
         ("client_surface", surface),
         ("protocol_version", client_string(ctx.protocol_version)),
     ):
@@ -78,6 +80,10 @@ def ctx_to_amplitude_fields_for_tool(ctx: McpToolContext) -> AmplitudeFields:
     base = ctx_to_amplitude_fields(ctx)
     fields: DefaultToolFields = {**base.event_properties, "tool_name": ctx.tool.name}
 
+    if ctx.model_name is not None:
+        fields["model_name"] = ctx.model_name
+    if ctx.model_source is not None:
+        fields["model_source"] = ctx.model_source
     if ctx.tool.owner is not None:
         fields["tool_owner"] = ctx.tool.owner
     tags = ctx.tool.meta.get("tags")

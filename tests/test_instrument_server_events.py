@@ -260,8 +260,14 @@ async def test_stateless_tools_list_resolves_identity_from_auth_info() -> None:
     events = analytics.get_events("[MCP] Tools Listed")
     assert len(events) == 1
     assert events[0]["user_id"] == "alice@example.com"
+    props = events[0]["event_properties"]
+    assert props["[MCP] Auth Type"] == "oauth"
+    assert props["[MCP] OAuth Client ID"] == "test-client"
+    assert props["[MCP] OAuth Scopes"] == ["mcp:read"]
+    assert "test-token" not in repr(events)
     assert received
     assert all((auth_info or {}).get("email") == "alice@example.com" for auth_info in received)
+    assert all("token" not in (auth_info or {}) for auth_info in received)
 
 
 async def test_tools_listed_reflects_tools_added_after_connect() -> None:

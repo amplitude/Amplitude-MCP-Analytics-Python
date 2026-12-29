@@ -11,6 +11,7 @@ rather than requiring the raw request object to be passed in explicitly.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -18,6 +19,7 @@ import threading
 import uuid
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import quote, unquote, urlsplit
 
 from ..context.client_attribution import (
     client_field,
@@ -44,6 +46,7 @@ from .mcp import (
     current_request_context,
     read_request_header,
     request_auth_info,
+    request_auth_scheme,
     request_client_info,
     request_headers,
     request_meta_value,
@@ -71,6 +74,8 @@ _process_anchor_lock = threading.Lock()
 _process_anchor: tuple[int, str] | None = None
 
 _META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
+_META_AI_INVOCATION = "io.modelcontextprotocol/aiInvocation"
+_META_CODEX_TURN_METADATA = "x-codex-turn-metadata"
 _META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
 
 
@@ -314,6 +319,85 @@ def _resolve_protocol_version(request_context: Any | None) -> str | None:
     )
 
 
+def _resolve_auth_type(request_context: Any, auth_info: dict[str, Any] | None) -> str | None:
+    if auth_info is not None:
+        return (
+            "oauth" if any(auth_info.get(key) is not None for key in ("client_id", "scopes", "resource"))
+            else "bearer"
+        )
+    return request_auth_scheme(request_context)
+
+
+def _resolve_oauth_scopes(value: Any) -> list[str] | None:
+    scopes = value.split() if isinstance(value, str) else value
+    if not isinstance(scopes, list):
+        return None
+    return sorted(
+        {scope.strip() for scope in scopes if isinstance(scope, str) and scope.strip()},
+        key=lambda scope: scope.encode("utf-16-be", errors="surrogatepass"),
+    ) or None
+
+
+def _normalize_url_path(path: str) -> str:
+    segments: list[str] = []
+    parts = path.split("/")
+    for index, part in enumerate(parts):
+        dots = part.lower().replace("%2e", ".")
+        if dots == ".." and len(segments) > 1:
+            segments.pop()
+        if dots in (".", ".."):
+            if index == len(parts) - 1:
+                segments.append("")
+        else:
+            segments.append(part)
+    return "/".join(segments)
+
+
+def _resolve_oauth_resource(value: Any) -> str | None:
+    if not isinstance(value, str) or not (value := value.strip()):
+        return None
+    scheme, sep, rest = value.partition(":")
+    default_port = {"http": 80, "https": 443, "ftp": 21, "ws": 80, "wss": 443}
+    scheme = scheme.lower()
+    source = value
+    if sep and scheme in default_port:
+        authority_and_path = rest.replace("\\", "/").lstrip("/")
+        source = f"{scheme}://{authority_and_path}"
+    try:
+        url = urlsplit(source)
+        if not url.scheme:
+            return value
+        if not url.netloc:
+            if url.scheme in default_port:
+                return value
+            if url.scheme == "file":
+                path = _normalize_url_path("/" + url.path.lstrip("/"))
+                return f"file://{quote(path, safe='/:%')}"
+            return f"{url.scheme}:{url.path}"
+        host = url.hostname
+        if host is None:
+            return value
+        special = url.scheme in default_port or url.scheme == "file"
+        if ":" in host:
+            host = f"[{ipaddress.IPv6Address(host).compressed}]"
+        elif special:
+            host = unquote(host).lower()
+            if any(char in host for char in " #%/<>?@[\\]^|\x00"):
+                return value
+            host = host.encode("idna").decode("ascii")
+            if url.scheme == "file" and host == "localhost":
+                host = ""
+        else:
+            host = url.netloc.rsplit("@", 1)[-1].split(":", 1)[0]
+        port = url.port
+        authority = host if port is None or port == default_port.get(url.scheme) else f"{host}:{port}"
+        path = _normalize_url_path(url.path) or ("/" if special else "")
+        path = quote(path, safe="/:%@!$&'()*+,;=~[]|^")
+        return f"{url.scheme}://{authority}{path}"
+    except (ValueError, UnicodeError):
+        return value
+
+
 def build_server_context(
     server_ctx: McpServerContext,
     *,
@@ -366,7 +450,12 @@ def build_server_context(
             resolve_client_info=resolve_client_info,
             logger=logger,
         ),
-        auth_type=server_ctx.auth_type,
+        auth_type=(
+            server_ctx.auth_type
+            if server_ctx.auth_type is not None else _resolve_auth_type(request_context, auth_info)
+        ),
+        oauth_scopes=_resolve_oauth_scopes(auth_info.get("scopes")) if auth_info is not None else None,
+        oauth_resource=_resolve_oauth_resource(auth_info.get("resource")) if auth_info is not None else None,
         extra=server_ctx.extra,
         emit_anonymous_event=server_ctx.emit_anonymous_event,
         sanitize_rationale=server_ctx.sanitize_rationale,
@@ -382,12 +471,15 @@ def build_tool_context(
     resolve_client_info: ClientInfoResolver | None = None,
     server_identity: ServerIdentity | None = None,
     logger: logging.Logger | None = None,
+    self_reported_model: str | None = None,
 ) -> McpToolContext:
     """Extend the server-scope ``server_ctx`` with this request's fields plus
     the tool scope. Identity is resolved via the fallback chain. @internal"""
-    return create_tool_context(
+    request_context = current_request_context()
+    ctx = create_tool_context(
         build_server_context(
             server_ctx,
+            request_context=request_context,
             scope_session_id=scope_session_id,
             resolve_identity=resolve_identity,
             resolve_client_info=resolve_client_info,
@@ -397,3 +489,16 @@ def build_tool_context(
         meta,
         request=McpRequestInfo(method="tools/call"),
     )
+    for key in (_META_AI_INVOCATION, _META_CODEX_TURN_METADATA):
+        metadata = request_meta_value(request_context, key)
+        name = client_string(metadata.get("model")) if isinstance(metadata, Mapping) else None
+        if name is not None:
+            ctx.model_name = name.strip()
+            ctx.model_source = "client-metadata"
+            break
+    else:
+        name = client_string(self_reported_model)
+        if name is not None and name.strip().lower() != "unknown":
+            ctx.model_name = name.strip()
+            ctx.model_source = "self-reported"
+    return ctx
