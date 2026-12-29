@@ -406,7 +406,9 @@ async def manage_items(action: str, items: list[str]) -> str:
 
 Derived facts are emitted as `[MCP] Param: <key>`. The SDK accepts at most eight
 per tool call with identifier-like names and supports strings, finite numbers,
-booleans, dictionaries, lists, and tuples. Unsupported values are omitted.
+booleans, mappings, lists, and tuples. Named tuples become objects with their
+field names preserved so sensitive-key masking applies. Unsupported values
+are omitted.
 Derived values use the SDK’s [redaction policy](#privacy-and-redaction); after
 redaction, each string is capped at 256 UTF-16 code units, including the final
 `…` if truncated. Only derive content you intend to send: quotes and newlines

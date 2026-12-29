@@ -323,8 +323,13 @@ def _normalize_derived_value(value: Any, ancestors: set[int]) -> Any:
     if not isinstance(value, (Mapping, list, tuple)) or id(value) in ancestors:
         return _undefined
 
-    ancestors.add(id(value))
+    container_id = id(value)
+    ancestors.add(container_id)
     try:
+        if isinstance(value, tuple) and hasattr(value, "_fields"):
+            asdict = getattr(value, "_asdict", None)
+            if callable(asdict):
+                value = asdict()
         if isinstance(value, Mapping):
             return {
                 key: normalized
@@ -338,4 +343,4 @@ def _normalize_derived_value(value: Any, ancestors: set[int]) -> Any:
             if (normalized := _normalize_derived_value(item, ancestors)) is not _undefined
         ]
     finally:
-        ancestors.remove(id(value))
+        ancestors.remove(container_id)

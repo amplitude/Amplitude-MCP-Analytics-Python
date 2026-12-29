@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections import OrderedDict, UserDict, namedtuple
 from enum import Enum
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 from pydantic import BaseModel
@@ -334,14 +334,39 @@ class TestTier2Derived:
 
         assert normalized == {
             "details": {"api_key": "[REDACTED]"},
-            "tuple": ["[email]", 3],
+            "tuple": {"name": "[email]", "count": 3},
             "list": ["[email]"],
             "empty": {},
         }
         assert type(normalized) is dict
         assert type(normalized["details"]) is dict
-        assert type(normalized["tuple"]) is list
+        assert type(normalized["tuple"]) is dict
         assert type(normalized["list"]) is list
+
+    def test_namedtuple_field_names_enable_sensitive_key_redaction(self) -> None:
+        class Credentials(NamedTuple):
+            username: str
+            password: str
+
+        class Empty(NamedTuple):
+            pass
+
+        children: list[object] = []
+        record = Credentials("example", "opaque-value")
+        pair = namedtuple("Pair", "secret children")("opaque-value", children)
+        children.append(pair)
+        result = capture(
+            {},
+            policy=ResolvedToolParamCapture(
+                derive=lambda _params: {"credentials": record, "empty": Empty(), "pair": pair}
+            ),
+        )
+
+        assert result.tier2 == {
+            "[MCP] Param: credentials": {"username": "example", "password": "[REDACTED]"},
+            "[MCP] Param: empty": {},
+            "[MCP] Param: pair": {"secret": "[REDACTED]", "children": []},
+        }
 
     def test_drops_nan_and_infinity(self) -> None:
         result = capture(
