@@ -33,13 +33,32 @@ def _declares_model(schema: Mapping[str, Any]) -> bool:
     )
 
 
+def _aliases_model(alias: Any) -> bool:
+    if isinstance(alias, str):
+        return alias == _PARAM
+    path = getattr(alias, "path", None)
+    if isinstance(path, list):
+        return bool(path) and path[0] == _PARAM
+    choices = getattr(alias, "choices", None)
+    return isinstance(choices, list) and any(_aliases_model(choice) for choice in choices)
+
+
+def _declares_model_alias(tool: Any) -> bool:
+    arg_model = getattr(getattr(tool, "fn_metadata", None), "arg_model", None)
+    fields = getattr(arg_model, "model_fields", None)
+    return isinstance(fields, Mapping) and any(
+        _aliases_model(field.alias) or _aliases_model(field.validation_alias)
+        for field in fields.values()
+    )
+
+
 def _handler_marker(tool_manager: Any, name: Any) -> Any:
     get_tool = getattr(tool_manager, "get_tool", None)
     if not callable(get_tool) or not isinstance(name, str):
         return None
     tool = get_tool(name)
     schema = getattr(tool, "parameters", None)
-    if not isinstance(schema, Mapping) or _declares_model(schema):
+    if not isinstance(schema, Mapping) or _declares_model(schema) or _declares_model_alias(tool):
         return None
     return getattr(getattr(tool, "fn", None), _HANDLER_MARKER, None)
 

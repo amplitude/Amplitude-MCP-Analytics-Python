@@ -3,13 +3,15 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
+from pydantic import AliasChoices, AliasPath, Field
 
 from amplitude_mcp_analytics import MCPAnalyticsConfig, McpServerInfo
 from amplitude_mcp_analytics.context.factory import create_server_context
 from amplitude_mcp_analytics.core.build_context import build_server_context
+from amplitude_mcp_analytics.core.mcp import unwrap_server
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
 from amplitude_mcp_analytics.tracking.ctx_to_properties import (
     ctx_to_amplitude_fields,
@@ -23,6 +25,16 @@ _DESC = (
     "or 'unknown' if unavailable."
 )
 _V2 = version("mcp").startswith("2.")
+
+
+def _server() -> Any:
+    if _V2:
+        from mcp.server.mcpserver import MCPServer
+
+        return MCPServer("test")
+    from mcp.server.fastmcp import FastMCP
+
+    return FastMCP("test")
 
 
 @asynccontextmanager
@@ -40,17 +52,86 @@ async def _session(server: Any, mode: str) -> Any:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("validation_alias", "value"),
+    [
+        (AliasChoices("primary", "llm_model"), "application-model"),
+        (AliasPath("llm_model", "id"), {"id": "application-model"}),
+    ],
+)
+async def test_preserves_hidden_validation_alias(
+    validation_alias: AliasChoices | AliasPath, value: Any,
+) -> None:
+    server = _server()
+    analytics = MockAmplitudeMCPAnalytics(server_name="test", server_version="1")
+
+    async def tool(selection: str) -> str:
+        return selection
+
+    tool.__annotations__["selection"] = Annotated[str, Field(validation_alias=validation_alias)]
+    server.add_tool(analytics.instrument_tool(tool))
+    _, manager = unwrap_server(server)
+    schema = manager.get_tool("tool").parameters
+    if isinstance(validation_alias, AliasChoices):
+        assert "llm_model" not in schema["properties"]
+    analytics.instrument_server(server, user_id="test-user")
+    async with _session(server, "legacy") as client:
+        listed = (await client.list_tools()).tools[0]
+        advertised = listed.input_schema if _V2 else listed.inputSchema
+        assert advertised["properties"] == schema["properties"]
+        result = await client.call_tool("tool", {"llm_model": value})
+        assert result.content[0].text == "application-model"
+    events = analytics.get_events("[MCP] Tool Call Response")
+    assert len(events) == 1
+    assert "[MCP] Model Name" not in events[0]["event_properties"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("autocapture", [True, False])
+async def test_late_tool_manager_updates_existing_hooks(autocapture: bool) -> None:
+    server = _server()
+    analytics = MockAmplitudeMCPAnalytics(
+        server_name="test", server_version="1", config=MCPAnalyticsConfig(autocapture=autocapture),
+    )
+    seen: list[str] = []
+
+    @server.tool()
+    @analytics.instrument_tool
+    async def tool(message: str) -> str:
+        from amplitude_mcp_analytics import get_current_context
+
+        ctx = get_current_context()
+        assert ctx is not None and ctx.model_name is not None
+        seen.append(ctx.model_name)
+        return message
+
+    low_level, _ = unwrap_server(server)
+    analytics.instrument_server(low_level, user_id="original-user")
+    run = low_level.run
+    async with _session(server, "legacy") as client:
+        tools = (await client.list_tools()).tools
+        before = tools[0].input_schema if _V2 else tools[0].inputSchema
+        assert "llm_model" not in before["properties"]
+
+        analytics.instrument_server(server, user_id="ignored-user")
+        assert low_level.run is run
+        tools = (await client.list_tools(cache_mode="refresh") if _V2 else await client.list_tools()).tools
+        after = tools[0].input_schema if _V2 else tools[0].inputSchema
+        assert after["properties"]["llm_model"] == {"type": "string", "description": _DESC}
+        result = await client.call_tool("tool", {"message": "ok", "llm_model": "test-model"})
+        assert result.content[0].text == "ok"
+    assert seen == ["test-model"]
+    events = analytics.get_events("[MCP] Tool Call Response")
+    assert len(events) == int(autocapture)
+    if events:
+        assert events[0]["user_id"] == "original-user"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("capture_model", [True, False])
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"] if _V2 else ["legacy"])
 async def test_model_attribution_over_mcp(capture_model: bool, mode: str) -> None:
-    if _V2:
-        from mcp.server.mcpserver import MCPServer
-
-        server = MCPServer("test")
-    else:
-        from mcp.server.fastmcp import FastMCP
-
-        server = FastMCP("test")
+    server = _server()
     analytics = MockAmplitudeMCPAnalytics(
         server_name="test",
         server_version="1",

@@ -51,7 +51,7 @@ def install_tools_list_hook(
     server: Any,
     on_listed: Callable[[dict[str, Any]], None] | None,
     *,
-    tool_manager: Any = None,
+    get_tool_manager: Callable[[], Any | None],
 ) -> None:
     """Wrap the server's registered ``tools/list`` handler so each request
     reports its outcome (success or failure) to ``on_listed``. The handler's
@@ -84,6 +84,7 @@ def install_tools_list_hook(
 
         async def call() -> Any:
             result = await original(req, *args, **kwargs)
+            tool_manager = get_tool_manager()
             return advertise_model_param(result, tool_manager) if tool_manager is not None else result
 
         return await observe_tools_list(call, on_listed) if on_listed is not None else await call()

@@ -133,7 +133,7 @@ def install_tool_call_hook(
     server: Any,
     on_settled: Callable[[dict[str, Any]], None] | None,
     *,
-    tool_manager: Any = None,
+    get_tool_manager: Callable[[], Any | None],
 ) -> None:
     """Wrap the server's registered ``tools/call`` handler so each request
     reports its outcome (success or failure) to ``on_settled``. The handler's
@@ -162,7 +162,7 @@ def install_tool_call_hook(
     async def wrapped(req: Any, *args: Any, **kwargs: Any) -> Any:
         params = getattr(req, "params", None)
         name, arguments = getattr(params, "name", None), getattr(params, "arguments", None)
-        model_param = split_model_param(tool_manager, name, arguments)
+        model_param = split_model_param(get_tool_manager(), name, arguments)
         model = None
         if params is not None and model_param is not None:
             arguments, model = model_param
@@ -173,6 +173,8 @@ def install_tool_call_hook(
 
         token = reported_model.set(model)
         try:
+            if on_settled is None and model_param is None:
+                return await call()
             return await observe_tool_call(name, arguments, call, on_settled)
         finally:
             reported_model.reset(token)

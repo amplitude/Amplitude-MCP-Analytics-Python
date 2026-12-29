@@ -195,7 +195,7 @@ def _wrap_v2_tool_callback(tool_manager: Any, name: Any) -> None:
 def install_v2_observer(
     server: Any,
     *,
-    tool_manager: Any | None,
+    get_tool_manager: Callable[[], Any | None],
     capture_model: bool = False,
     make_scope: Callable[[], ServerScope],
     on_initialized: Callable[[ServerScope], None],
@@ -246,6 +246,7 @@ def install_v2_observer(
                 scope.transport_resolved = True
             params = ctx.params if isinstance(ctx.params, Mapping) else {}
             if ctx.method == "tools/call":
+                tool_manager = get_tool_manager()
                 name, arguments = params.get("name"), params.get("arguments")
                 model_param = split_model_param(tool_manager, name, arguments) if capture_model else None
                 model = None
@@ -265,7 +266,9 @@ def install_v2_observer(
             if ctx.method == "tools/list":
                 async def list_tools() -> Any:
                     result = await call_next(ctx)
-                    return advertise_model_param(result, tool_manager) if capture_model else result
+                    return (
+                        advertise_model_param(result, get_tool_manager()) if capture_model else result
+                    )
 
                 return (
                     await observe_tools_list(list_tools, on_listed)

@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 import weakref
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .config import MCPAnalyticsConfig
@@ -89,6 +89,13 @@ __all__ = ["AmplitudeMCPAnalytics"]
 # server (the FastMCP wrapper and its low-level `_mcp_server`), since either
 # may be handed to instrument_server and they share one wrapped `run`.
 _INSTRUMENTED_ATTR = "_amplitude_mcp_instrumented"
+_BINDING_ATTR = "_amplitude_mcp_binding"
+
+
+@dataclass
+class _ServerBinding:
+    tool_manager: Any | None
+
 
 # `[MCP] Error Message` for `schema_validation` / `unrecognized` rejections, in
 # place of SDK validation text that can quote raw tool arguments.
@@ -569,9 +576,10 @@ class AmplitudeMCPAnalytics:
         server; ``transport`` overrides transport auto-detection
         (``'stdio'`` / ``'streamable-http'`` / ``'sse'``).
 
-        Re-instrumenting an already-bound server is a no-op — including through
-        its other view, since a ``FastMCP`` and its ``_mcp_server`` are one
-        server. When the second call comes from a *different*
+        Re-instrumenting an already-bound server keeps the original options
+        and hooks. Passing the high-level wrapper to the same analytics client
+        after binding its low-level server makes the tool registry available.
+        When the second call comes from a *different*
         ``AmplitudeMCPAnalytics`` instance the no-op is logged as a warning: the
         original binding stays active, so the second client's
         identity/extra/config would silently never apply.
@@ -606,11 +614,18 @@ class AmplitudeMCPAnalytics:
                     "AmplitudeMCPAnalytics client; this call is a no-op — the original "
                     "binding stays active."
                 )
+            elif tool_manager is not None:
+                binding = getattr(low_level, _BINDING_ATTR, None)
+                if isinstance(binding, _ServerBinding) and binding.tool_manager is None:
+                    binding.tool_manager = tool_manager
+                    setattr(server, _INSTRUMENTED_ATTR, marker)
             return server
         for view in views:
             # Each view keeps its own weakref (never a strong one — the marker
             # must not keep a client alive).
             setattr(view, _INSTRUMENTED_ATTR, weakref.ref(self))
+        binding = _ServerBinding(tool_manager)
+        setattr(low_level, _BINDING_ATTR, binding)
 
         logger = get_logger()
         sanitize = self.config.sanitize_error_message
@@ -733,7 +748,7 @@ class AmplitudeMCPAnalytics:
             rejection = classify_pre_dispatch_rejection(
                 error=outcome["error"],
                 result=root,
-                registry_state=lookup_registered_tool(tool_manager, outcome["tool_name"]),
+                registry_state=lookup_registered_tool(binding.tool_manager, outcome["tool_name"]),
             )
             if rejection is None:
                 return
@@ -799,22 +814,27 @@ class AmplitudeMCPAnalytics:
                 privacy=self._privacy,
             )
 
+        def get_tool_manager() -> Any | None:
+            return binding.tool_manager
+
+        def get_model_tool_manager() -> Any | None:
+            return binding.tool_manager if self.config.capture_model else None
+
         def install_hooks() -> None:
             # Default server connection / capability events (opt-out via
             # config). Re-asserted at every run so handlers registered after
             # instrument_server are caught.
-            model_manager = tool_manager if self.config.capture_model else None
-            if self.config.autocapture.tools_listed or model_manager is not None:
+            if self.config.autocapture.tools_listed or self.config.capture_model:
                 install_tools_list_hook(
                     low_level,
                     on_tools_listed if self.config.autocapture.tools_listed else None,
-                    tool_manager=model_manager,
+                    get_tool_manager=get_model_tool_manager,
                 )
-            if self.config.autocapture.tool_calls or model_manager is not None:
+            if self.config.autocapture.tool_calls or self.config.capture_model:
                 install_tool_call_hook(
                     low_level,
                     on_tool_call_settled if self.config.autocapture.tool_calls else None,
-                    tool_manager=model_manager,
+                    get_tool_manager=get_model_tool_manager,
                 )
 
         def on_initialized(scope: ServerScope, request_context: Any | None = None) -> None:
@@ -859,7 +879,7 @@ class AmplitudeMCPAnalytics:
         if is_v2_server(low_level):
             install_v2_observer(
                 low_level,
-                tool_manager=tool_manager,
+                get_tool_manager=get_tool_manager,
                 capture_model=self.config.capture_model,
                 make_scope=make_scope,
                 on_initialized=on_initialized,
