@@ -19,6 +19,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from .tool_param import ToolParam, advertise_tool_params
+
 __all__ = ["install_tools_list_hook"]
 
 _WRAPPED_ATTR = "_amplitude_mcp_tools_list_wrapped"
@@ -52,6 +54,7 @@ def install_tools_list_hook(
     on_listed: Callable[[dict[str, Any]], None] | None,
     *,
     get_tool_manager: Callable[[], Any | None],
+    tool_params: tuple[ToolParam, ...],
 ) -> None:
     """Wrap the server's registered ``tools/list`` handler so each request
     reports its outcome (success or failure) to ``on_listed``. The handler's
@@ -65,7 +68,6 @@ def install_tools_list_hook(
     @internal
     """
     from .mcp import mcp_types
-    from .model_tool_param import advertise_model_param
 
     handlers = getattr(server, "request_handlers", None)
     if not isinstance(handlers, dict):
@@ -85,7 +87,7 @@ def install_tools_list_hook(
         async def call() -> Any:
             result = await original(req, *args, **kwargs)
             tool_manager = get_tool_manager()
-            return advertise_model_param(result, tool_manager) if tool_manager is not None else result
+            return advertise_tool_params(result, tool_manager, tool_params)
 
         return await observe_tools_list(call, on_listed) if on_listed is not None else await call()
 

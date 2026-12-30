@@ -30,6 +30,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from typing import Any
 
+from .tool_param import ToolParam, capture_tool_params
+
 __all__ = [
     "DispatchMarker",
     "install_tool_call_hook",
@@ -134,6 +136,7 @@ def install_tool_call_hook(
     on_settled: Callable[[dict[str, Any]], None] | None,
     *,
     get_tool_manager: Callable[[], Any | None],
+    tool_params: tuple[ToolParam, ...],
 ) -> None:
     """Wrap the server's registered ``tools/call`` handler so each request
     reports its outcome (success or failure) to ``on_settled``. The handler's
@@ -147,7 +150,6 @@ def install_tool_call_hook(
     @internal
     """
     from .mcp import mcp_types
-    from .model_tool_param import reported_model, split_model_param
 
     handlers = getattr(server, "request_handlers", None)
     if not isinstance(handlers, dict):
@@ -162,22 +164,17 @@ def install_tool_call_hook(
     async def wrapped(req: Any, *args: Any, **kwargs: Any) -> Any:
         params = getattr(req, "params", None)
         name, arguments = getattr(params, "name", None), getattr(params, "arguments", None)
-        model_param = split_model_param(get_tool_manager(), name, arguments)
-        model = None
-        if params is not None and model_param is not None:
-            arguments, model = model_param
-            req = req.model_copy(update={"params": params.model_copy(update={"arguments": arguments})})
+        with capture_tool_params(tool_params, get_tool_manager(), name, arguments) as clean:
+            if params is not None and clean is not None:
+                arguments = clean
+                req = req.model_copy(update={"params": params.model_copy(update={"arguments": clean})})
 
-        async def call() -> Any:
-            return await original(req, *args, **kwargs)
+            async def call() -> Any:
+                return await original(req, *args, **kwargs)
 
-        token = reported_model.set(model)
-        try:
-            if on_settled is None and model_param is None:
+            if on_settled is None and clean is None:
                 return await call()
             return await observe_tool_call(name, arguments, call, on_settled)
-        finally:
-            reported_model.reset(token)
 
     setattr(wrapped, _WRAPPED_ATTR, True)
     handlers[request_type] = wrapped

@@ -66,6 +66,7 @@ EXPECTED_EXPORTS = [
     "McpToolMeta",
     "McpTransport",
     "ParamCaptureConfig",
+    "RationaleFallback",
     "RationaleSanitizer",
     "ResolvedAutocapture",
     "RegisterFeedbackToolOptions",

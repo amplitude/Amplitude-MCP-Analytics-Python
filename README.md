@@ -294,11 +294,21 @@ MCPAnalyticsConfig(emit_anonymous_event=True)
 
 ## Rationale
 
-Agent clients often supply a free-text rationale for a tool call ("why I'm
-calling this tool"). If your server receives one — as a tool argument, in
-`_meta`, a header, or however your convention works — pass it to the SDK and
-it is emitted as the reserved `[MCP] Rationale` property on the tool-call
-event and on every tool-scope custom event of the same invocation:
+By default, the SDK advertises an optional `rationale` string on eligible
+instrumented FastMCP and MCPServer tools. This lets callers briefly explain
+why they're calling the tool without changing your callback or its input
+schema. The SDK removes its own argument before validation and records it as
+`[MCP] Rationale` on the tool-call event and on tool-scope custom events.
+Tools that already declare the argument (including through a Pydantic alias)
+or whose top-level schema uses `allOf`, `anyOf`, or `oneOf` are left alone.
+
+To opt out of the injected argument, for example for server directory review,
+use `MCPAnalyticsConfig(rationale=False)`.
+
+You can still call `analytics.set_rationale()` with a value from your own tool
+argument, `_meta`, a header, or another source. Call it inside an instrumented
+handler; it overrides any value from the injected argument, and the last
+non-empty string wins:
 
 ```python
 @mcp.tool()
@@ -309,11 +319,21 @@ async def search(query: str, rationale: str | None = None) -> str:
     return await do_work(query)
 ```
 
-The SDK never reads rationale out of tool inputs itself: it is content-bearing
-free text, so emitting it is an explicit opt-in, and where it lives is your
-convention. Callable at any depth inside an instrumented handler (like
-`set_identity`); truncated to 1000 characters; last write wins. Omitted
-entirely when never set.
+To supply a server-side default, pass a synchronous `rationale_fallback`
+callback. It receives the tool context after the handler finishes when the
+automatic tool-call event is enabled and neither the caller nor the handler
+set a rationale. It works independently of `rationale=False`.
+
+```python
+MCPAnalyticsConfig(
+    rationale_fallback=lambda ctx: "Look up matching records" if ctx.tool.name == "search" else None,
+)
+```
+
+If the callback returns `None` or an empty string, or raises, no rationale is
+recorded. The fallback does not change custom events already emitted during
+the handler. Rationale from any source is capped at 1,000 characters before
+[`sanitize_rationale` and text redaction](#redacting-free-text-properties).
 
 ## Feedback
 
@@ -581,7 +601,7 @@ It applies wherever the property is lowered — the default
 `[MCP] Tool Call Response` event and every tool-scope custom event of the same
 invocation — and, like `sanitize_error_message`, the hook itself changes
 nothing until you configure it. Built-in PII redaction still runs on whatever
-string it returns. The rationale you passed to `set_rationale` is never
+string it returns. The rationale recorded by the SDK is never
 returned to the client either way; this affects telemetry only.
 
 ## Privacy and redaction

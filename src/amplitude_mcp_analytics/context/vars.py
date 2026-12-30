@@ -144,10 +144,8 @@ def set_rationale(rationale: str) -> None:
 
     The value is emitted as the reserved ``[MCP] Rationale`` property on the
     default ``[MCP] Tool Call Response`` event and on every tool-scope custom
-    event of the same invocation. The SDK never reads rationale out of tool
-    inputs itself — where it lives (a tool argument, ``_meta``, a header, a
-    derived value) is the host's convention, and rationale is content-bearing
-    free text, so emitting it is an explicit host opt-in.
+    event of the same invocation. Overrides rationale supplied by the caller
+    through the SDK-injected argument.
 
     Truncated to 1000 characters. Last write wins if called more than once.
     Non-string or empty values are ignored.
@@ -168,10 +166,11 @@ def set_rationale(rationale: str) -> None:
             "Call it inside an instrumented tool handler or a run_with_context() block."
         )
 
-    # Runtime guard kept for untyped callers: rationale is best-effort
-    # telemetry, not part of the tool's return contract, so a non-string or
-    # empty value is silently ignored rather than raising.
-    if not isinstance(rationale, str) or len(rationale) == 0:  # pyright: ignore[reportUnnecessaryIsInstance]
+    _set_context_rationale(ctx, rationale)
+
+
+def _set_context_rationale(ctx: McpServerContext, rationale: object) -> None:
+    if not isinstance(rationale, str) or not rationale:
         return
 
     existing: McpRequestInfo | None = getattr(ctx, "request", None)
