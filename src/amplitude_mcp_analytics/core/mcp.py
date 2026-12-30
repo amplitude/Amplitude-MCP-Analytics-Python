@@ -22,9 +22,9 @@ from ..context.types import McpServerContext
 from ..exceptions import ConfigurationError
 from .client_capabilities import read_client_capabilities
 from .elicitation import ElicitationOutcome, observe_session
-from .model_tool_param import advertise_model_param, reported_model, split_model_param
 from .server_scope import ServerScope, current_server_scope, scope_var
 from .tool_call_hook import mark_tool_callback_entered, observe_tool_call
+from .tool_param import ToolParam, advertise_tool_params, capture_tool_params
 from .tools_list_hook import observe_tools_list
 
 __all__ = [
@@ -212,7 +212,7 @@ def install_v2_observer(
     server: Any,
     *,
     get_tool_manager: Callable[[], Any | None],
-    capture_model: bool = False,
+    tool_params: tuple[ToolParam, ...],
     make_scope: Callable[[], ServerScope],
     on_initialized: Callable[[ServerScope], None],
     on_ended: Callable[[ServerScope, float], None],
@@ -273,27 +273,20 @@ def install_v2_observer(
             if ctx.method == "tools/call":
                 tool_manager = get_tool_manager()
                 name, arguments = params.get("name"), params.get("arguments")
-                model_param = split_model_param(tool_manager, name, arguments) if capture_model else None
-                model = None
-                if model_param is not None:
-                    arguments, model = model_param
-                    ctx = replace(ctx, params={**params, "arguments": arguments})
-                    _request_context.set(ctx)
-                model_token = reported_model.set(model)
-                try:
-                    if on_called is None and model_param is None:
+                with capture_tool_params(tool_params, tool_manager, name, arguments) as clean:
+                    if clean is not None:
+                        arguments = clean
+                        ctx = replace(ctx, params={**params, "arguments": clean})
+                        _request_context.set(ctx)
+                    if on_called is None and clean is None:
                         return await call_next(ctx)
                     if on_called is not None:
                         _wrap_v2_tool_callback(tool_manager, name)
                     return await observe_tool_call(name, arguments, lambda: call_next(ctx), on_called)
-                finally:
-                    reported_model.reset(model_token)
             if ctx.method == "tools/list":
                 async def list_tools() -> Any:
                     result = await call_next(ctx)
-                    return (
-                        advertise_model_param(result, get_tool_manager()) if capture_model else result
-                    )
+                    return advertise_tool_params(result, get_tool_manager(), tool_params)
 
                 return (
                     await observe_tools_list(list_tools, on_listed)

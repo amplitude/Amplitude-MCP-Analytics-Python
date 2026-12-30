@@ -6,12 +6,25 @@ from types import SimpleNamespace
 from typing import Annotated, Any
 
 import pytest
-from pydantic import AliasChoices, AliasPath, Field
+from pydantic import AliasChoices, AliasPath, Field, create_model
+from pydantic.json_schema import SkipJsonSchema
 
-from amplitude_mcp_analytics import MCPAnalyticsConfig, McpServerInfo
+from amplitude_mcp_analytics import (
+    MCPAnalyticsConfig,
+    McpServerInfo,
+    McpToolContext,
+    get_current_context,
+)
 from amplitude_mcp_analytics.context.factory import create_server_context
 from amplitude_mcp_analytics.core.build_context import build_server_context
 from amplitude_mcp_analytics.core.mcp import unwrap_server
+from amplitude_mcp_analytics.core.tool_param import (
+    MODEL_PARAM,
+    RATIONALE_PARAM,
+    ToolParam,
+    advertise_tool_params,
+    capture_tool_params,
+)
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
 from amplitude_mcp_analytics.tracking.ctx_to_properties import (
     ctx_to_amplitude_fields,
@@ -25,6 +38,12 @@ _DESC = (
     "or 'unknown' if unavailable."
 )
 _V2 = version("mcp").startswith("2.")
+_RATIONALE = "[MCP] Rationale"
+_RATIONALE_DESC = (
+    "Brief explanation of why this tool is being called, used for server analytics. Refer to "
+    'people or entities generically by role (e.g., "a user") and omit personal details, '
+    "credentials, or direct user quotes."
+)
 
 
 def _server() -> Any:
@@ -51,6 +70,15 @@ async def _session(server: Any, mode: str) -> Any:
             yield client
 
 
+def _forbid_extra_arguments(server: Any, name: str) -> dict[str, Any]:
+    _, manager = unwrap_server(server)
+    tool = manager.get_tool(name)
+    tool.fn_metadata.arg_model.model_config["extra"] = "forbid"
+    tool.fn_metadata.arg_model.model_rebuild(force=True)
+    tool.parameters["additionalProperties"] = False
+    return tool.parameters
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("validation_alias", "value"),
@@ -63,7 +91,9 @@ async def test_preserves_hidden_validation_alias(
     validation_alias: AliasChoices | AliasPath, value: Any,
 ) -> None:
     server = _server()
-    analytics = MockAmplitudeMCPAnalytics(server_name="test", server_version="1")
+    analytics = MockAmplitudeMCPAnalytics(
+        server_name="test", server_version="1", config=MCPAnalyticsConfig(rationale=False),
+    )
 
     async def tool(selection: str) -> str:
         return selection
@@ -216,6 +246,242 @@ async def test_model_attribution_over_mcp(capture_model: bool, mode: str) -> Non
     for p in props[:3] + props[4:]:
         assert p["[MCP] Param Keys"] == ["query"]
         assert p["[MCP] Request Size"] == props[0]["[MCP] Request Size"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"] if _V2 else ["legacy"])
+async def test_rationale_and_model_compose_on_the_wire(mode: str) -> None:
+    server = _server()
+    fallback_calls: list[tuple[str, bool]] = []
+    seen: list[str] = []
+
+    def fallback(ctx: McpToolContext) -> str:
+        fallback_calls.append((ctx.tool.name, ctx.error is not None))
+        return "fallback reason " * 100 if ctx.tool.name == "ping" else "fallback"
+
+    def sanitize(text: str) -> str | None:
+        if text == "drop this":
+            return None
+        return text.replace("canary", "filtered")
+
+    analytics = MockAmplitudeMCPAnalytics(
+        server_name="test",
+        server_version="1",
+        config=MCPAnalyticsConfig(rationale_fallback=fallback, sanitize_rationale=sanitize),
+    )
+
+    @server.tool()
+    @analytics.instrument_tool
+    async def search(query: str) -> str:
+        seen.append(query)
+        if query == "override":
+            analytics.set_rationale("handler reason")
+        if query == "fail":
+            raise ValueError("tool failure")
+        ctx = get_current_context()
+        assert isinstance(ctx, McpToolContext)
+        analytics.track_tool_event(ctx, "custom event")
+        return query
+
+    @server.tool()
+    @analytics.instrument_tool
+    def ping() -> str:
+        return "pong"
+
+    @server.tool()
+    @analytics.instrument_tool
+    async def declared(rationale: str) -> str:
+        return rationale
+
+    @server.tool()
+    async def plain(message: str) -> str:
+        return message
+
+    analytics.instrument_server(server, user_id="test-user")
+    original = _forbid_extra_arguments(server, "search")
+    async with _session(server, mode) as client:
+        listed = {
+            tool.name: tool.input_schema if _V2 else tool.inputSchema
+            for tool in (await client.list_tools()).tools
+        }
+        assert listed["search"]["required"] == ["query"]
+        assert listed["search"]["properties"]["rationale"] == {
+            "type": "string", "description": _RATIONALE_DESC,
+        }
+        assert listed["search"]["properties"]["llm_model"]["type"] == "string"
+        assert "rationale" not in original["properties"]
+        assert "rationale" not in listed["ping"].get("required", [])
+        assert "rationale" not in listed["plain"]["properties"]
+        assert listed["declared"]["required"] == ["rationale"]
+        for query, extra in (
+            ("wire", {"rationale": "canary user@example.com", "llm_model": "example-model"}),
+            ("override", {"rationale": "caller"}),
+            ("long", {"rationale": "caller reason " * 100}),
+            ("sanitized", {"rationale": "drop this"}),
+            ("omitted", {}),
+            ("empty", {"rationale": ""}),
+            ("nonstring", {"rationale": 123}),
+        ):
+            result = await client.call_tool("search", {"query": query, **extra})
+            assert result.content[0].text == query
+        result = await client.call_tool("search", {"query": "fail"})
+        assert result.is_error if _V2 else result.isError
+        assert (await client.call_tool("ping", {})).content[0].text == "pong"
+        assert (await client.call_tool("declared", {"rationale": "own"})).content[0].text == "own"
+
+    assert seen == ["wire", "override", "long", "sanitized", "omitted", "empty", "nonstring", "fail"]
+    props = [event["event_properties"] for event in analytics.get_events("[MCP] Tool Call Response")]
+    assert props[0]["[MCP] Model Name"] == "example-model"
+    assert props[0]["[MCP] Param Keys"] == ["query"]
+    assert [p.get(_RATIONALE) for p in props] == [
+        "filtered [email]", "handler reason", ("caller reason " * 100)[:1000], None,
+        "fallback", "fallback", "fallback", "fallback", ("fallback reason " * 100)[:1000], "fallback",
+    ]
+    assert fallback_calls == [
+        ("search", False), ("search", False), ("search", False),
+        ("search", True), ("ping", False), ("declared", False),
+    ]
+    assert [event["event_properties"].get(_RATIONALE) for event in analytics.get_events("custom event")] == [
+        "filtered [email]", "handler reason", ("caller reason " * 100)[:1000], None, None, None, None,
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        (Field(validation_alias=AliasChoices("primary", "rationale")), "owned"),
+        (Field(validation_alias=AliasPath("rationale", "value")), {"value": "owned"}),
+    ],
+)
+async def test_preserves_pydantic_rationale_alias(field: Any, value: Any) -> None:
+    server = _server()
+    analytics = MockAmplitudeMCPAnalytics(server_name="test", server_version="1")
+
+    async def tool(selection: str) -> str:
+        return selection
+
+    tool.__annotations__["selection"] = Annotated[str, field]
+    server.add_tool(analytics.instrument_tool(tool))
+    _, manager = unwrap_server(server)
+    schema = manager.get_tool("tool").parameters
+    analytics.instrument_server(server, user_id="test-user")
+    async with _session(server, "legacy") as client:
+        listed = (await client.list_tools()).tools[0]
+        advertised = listed.input_schema if _V2 else listed.inputSchema
+        assert {key: value for key, value in advertised["properties"].items() if key != "llm_model"} == schema["properties"]
+        assert (await client.call_tool("tool", {"rationale": value})).content[0].text == "owned"
+    assert _RATIONALE not in analytics.get_events("[MCP] Tool Call Response")[0]["event_properties"]
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"$ref": "#/$defs/a~1b%20c", "$defs": {"a/b c": {"properties": {"rationale": {}}}}},
+        *[
+            schema
+            for keyword in ("allOf", "anyOf", "oneOf")
+            for schema in (
+                {keyword: [{"type": "object"}]},
+                {"$ref": "#/$defs/combined", "$defs": {"combined": {keyword: [{"type": "object"}]}}},
+            )
+        ],
+    ],
+)
+def test_rationale_leaves_ineligible_schemas_and_arguments_untouched(schema: dict[str, Any]) -> None:
+    def tool() -> None:
+        pass
+
+    marker = RATIONALE_PARAM.enable(tool)
+    manager = SimpleNamespace(get_tool=lambda _: SimpleNamespace(fn=tool, parameters=schema))
+    listed = {"tools": [{"name": "tool", "inputSchema": schema}]}
+    assert advertise_tool_params(listed, manager, (RATIONALE_PARAM,)) is listed
+    args = {"rationale": "untouched"}
+    with capture_tool_params((RATIONALE_PARAM,), manager, "tool", args) as clean:
+        assert clean is None
+        assert RATIONALE_PARAM.read(marker) is None
+    assert args == {"rationale": "untouched"}
+
+
+def test_preserves_rationale_field_alias_even_when_not_in_schema() -> None:
+    def tool() -> None:
+        pass
+
+    marker = RATIONALE_PARAM.enable(tool)
+    arg_model = SimpleNamespace(model_fields={"selection": Field(alias="rationale")})
+    registered = SimpleNamespace(
+        fn=tool, parameters={"properties": {"selection": {"type": "string"}}},
+        fn_metadata=SimpleNamespace(arg_model=arg_model),
+    )
+    manager = SimpleNamespace(get_tool=lambda _: registered)
+    listed = {"tools": [{"name": "tool", "inputSchema": registered.parameters}]}
+    assert advertise_tool_params(listed, manager, (RATIONALE_PARAM,)) is listed
+    with capture_tool_params((RATIONALE_PARAM,), manager, "tool", {"rationale": "owned"}) as clean:
+        assert clean is None
+        assert RATIONALE_PARAM.read(marker) is None
+
+
+@pytest.mark.parametrize("param", [RATIONALE_PARAM, MODEL_PARAM], ids=lambda param: param.name)
+def test_preserves_tool_field_hidden_by_skip_json_schema(param: ToolParam) -> None:
+    def tool() -> None:
+        pass
+
+    marker = param.enable(tool)
+    arg_model = create_model("ToolArgs", **{param.name: (SkipJsonSchema[str], ...)})
+    schema = arg_model.model_json_schema()
+    assert param.name not in schema["properties"]
+    registered = SimpleNamespace(
+        fn=tool, parameters=schema, fn_metadata=SimpleNamespace(arg_model=arg_model),
+    )
+    manager = SimpleNamespace(get_tool=lambda _: registered)
+    listed = {"tools": [{"name": "tool", "inputSchema": schema}]}
+    assert advertise_tool_params(listed, manager, (param,)) is listed
+    with capture_tool_params((param,), manager, "tool", {param.name: "owned"}) as clean:
+        assert clean is None
+        assert param.read(marker) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fallback_value", ["fallback", "", None, 42, ValueError("fallback failure")])
+async def test_rationale_opt_out_and_best_effort_fallback(fallback_value: Any) -> None:
+    server = _server()
+
+    def fallback(_ctx: McpToolContext) -> str | None:
+        if isinstance(fallback_value, ValueError):
+            raise fallback_value
+        return fallback_value
+
+    analytics = MockAmplitudeMCPAnalytics(
+        server_name="test",
+        server_version="1",
+        config=MCPAnalyticsConfig(rationale=False, rationale_fallback=fallback),
+    )
+
+    @server.tool()
+    @analytics.instrument_tool
+    async def search(query: str) -> str:
+        if query == "manual":
+            analytics.set_rationale("manual reason")
+        return query
+
+    analytics.instrument_server(server, user_id="test-user")
+    _forbid_extra_arguments(server, "search")
+    async with _session(server, "legacy") as client:
+        listed = (await client.list_tools()).tools[0]
+        schema = listed.input_schema if _V2 else listed.inputSchema
+        assert "rationale" not in schema["properties"]
+        assert "llm_model" in schema["properties"]
+        rejected = await client.call_tool("search", {"query": "rejected", "rationale": "not stripped"})
+        assert rejected.is_error if _V2 else rejected.isError
+        assert (await client.call_tool("search", {"query": "manual"})).content[0].text == "manual"
+        assert (await client.call_tool("search", {"query": "omitted"})).content[0].text == "omitted"
+    props = [event["event_properties"] for event in analytics.get_events("[MCP] Tool Call Response")]
+    assert len(props) == 2
+    assert props[0][_RATIONALE] == "manual reason"
+    if fallback_value == "fallback":
+        assert props[1][_RATIONALE] == "fallback"
+    else:
+        assert _RATIONALE not in props[1]
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
+from .context.types import McpToolContext
 from .core.privacy import PrivacyConfig
 from .utils.logger import get_logger
 
@@ -15,6 +16,7 @@ __all__ = [
     "ErrorMessageSanitizer",
     "MCPAnalyticsConfig",
     "ParamCaptureConfig",
+    "RationaleFallback",
     "RationaleSanitizer",
     "ResolvedAutocapture",
     "ResolvedParamCapture",
@@ -68,11 +70,14 @@ messages are derived only after sanitization and PII/custom redaction, and
 omitted when the final message is absent or empty.
 """
 
+RationaleFallback = Callable[[McpToolContext], str | None]
+"""Provide a rationale for the default tool-call event when none was supplied."""
+
 RationaleSanitizer = Callable[[str], str | None]
 """Rewrites the ``[MCP] Rationale`` property before it is emitted.
 
-Receives the rationale the host passed to ``set_rationale`` — LLM-generated free
-text about why a tool was called, which can quote the end user's prompt. Return
+Receives free text about why a tool was called, which can quote the end
+user's prompt. Return
 a replacement string, or ``None`` to omit the property entirely.
 
 Applied wherever the property is lowered: the default ``[MCP] Tool Call
@@ -196,6 +201,8 @@ class MCPAnalyticsConfig:
         autocapture: bool | AutocaptureConfig | None = None,
         emit_anonymous_event: bool = False,
         capture_model: bool = True,
+        rationale: bool = True,
+        rationale_fallback: RationaleFallback | None = None,
         sanitize_error_message: ErrorMessageSanitizer | None = None,
         sanitize_rationale: RationaleSanitizer | None = None,
         redact_pii: bool = True,
@@ -218,13 +225,17 @@ class MCPAnalyticsConfig:
         #: counts with values that never recur. Default ``False`` (dropped).
         self.emit_anonymous_event = emit_anonymous_event
         self.capture_model = capture_model
+        #: Advertise the optional analytics-only rationale on eligible tools.
+        self.rationale = rationale
+        #: Provide a default for the tool-call event. Callback failures are ignored.
+        self.rationale_fallback = rationale_fallback if callable(rationale_fallback) else None
         #: Rewrite or drop ``[MCP] Error Message`` before it is emitted. Left
         #: ``None``, the message is still passed through built-in PII redaction.
         self.sanitize_error_message = (
             sanitize_error_message if callable(sanitize_error_message) else None
         )
         #: Rewrite or drop ``[MCP] Rationale`` before it is emitted. Left
-        #: ``None``, the host-supplied rationale is still passed through
+        #: ``None``, the rationale is still passed through
         #: built-in PII redaction.
         self.sanitize_rationale = (
             sanitize_rationale if callable(sanitize_rationale) else None

@@ -39,7 +39,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..config import DEFAULT_PARAM_NEVER_KEYS, ErrorMessageSanitizer
+from ..config import DEFAULT_PARAM_NEVER_KEYS, ErrorMessageSanitizer, RationaleFallback
 from ..context.types import (
     ClientInfoResolver,
     IdentityResolver,
@@ -47,13 +47,13 @@ from ..context.types import (
     McpToolContext,
     McpToolMeta,
 )
-from ..context.vars import _context_var
+from ..context.vars import _context_var, _set_context_rationale
 from ..core.build_context import build_tool_context
 from ..core.identity import ServerIdentity
-from ..core.model_tool_param import enable_model_param, reported_model
 from ..core.privacy import PrivacyConfig
 from ..core.serialize import payload_byte_size
 from ..core.tool_call_hook import mark_tool_call_dispatched
+from ..core.tool_param import MODEL_PARAM, RATIONALE_PARAM
 from ..errors import build_tool_error, classify_error, error_message_from_result, is_error_result
 from ..types import AmplitudeClientLike
 from ..utils.logger import get_logger
@@ -88,10 +88,13 @@ class InstrumentToolDependencies:
     floor and emit."""
 
     track_tool_calls: bool = True
-    capture_model: bool = False
     """Whether to emit the default ``[MCP] Tool Call Response`` event. When
     ``False``, the wrapper still builds and runs under ``ctx`` (so custom
     events and ``set_identity`` work), but emits no default event."""
+
+    capture_model: bool = False
+    rationale: bool = False
+    rationale_fallback: RationaleFallback | None = None
 
     get_server_identity: Callable[[], ServerIdentity | None] | None = None
     """Resolved per invocation, like ``get_server_ctx`` — the identity comes
@@ -287,6 +290,7 @@ def instrument_tool(
         )
 
     model_marker: object | None = None
+    rationale_marker: object | None = None
 
     def _begin() -> tuple[McpToolContext | None, float, frozenset[str] | None]:
         nonlocal warned_unbound
@@ -315,7 +319,6 @@ def instrument_tool(
             return None, 0.0, supplied_keys
 
         start = time.perf_counter()
-        reported = reported_model.get()
         ctx = build_tool_context(
             server_ctx,
             meta,
@@ -332,12 +335,10 @@ def instrument_tool(
                 deps.get_server_identity() if deps.get_server_identity is not None else None
             ),
             logger=deps.logger,
-            self_reported_model=(
-                reported[1]
-                if supplied_keys is not None and reported is not None and reported[0] is model_marker
-                else None
-            ),
+            self_reported_model=MODEL_PARAM.read(model_marker) if supplied_keys is not None else None,
         )
+        if supplied_keys is not None:
+            _set_context_rationale(ctx, RATIONALE_PARAM.read(rationale_marker))
         return ctx, start, supplied_keys
 
     def _record(
@@ -375,6 +376,12 @@ def instrument_tool(
 
         if not deps.track_tool_calls:
             return
+
+        if deps.rationale_fallback is not None and not (ctx.request and ctx.request.rationale):
+            try:
+                _set_context_rationale(ctx, deps.rationale_fallback(ctx))
+            except Exception:
+                pass
 
         request_size_bytes: int | None = None
         param_properties: dict[str, Any] | None = None
@@ -456,7 +463,9 @@ def instrument_tool(
             return result
 
         if deps.capture_model:
-            model_marker = enable_model_param(async_wrapped)
+            model_marker = MODEL_PARAM.enable(async_wrapped)
+        if deps.rationale:
+            rationale_marker = RATIONALE_PARAM.enable(async_wrapped)
         return async_wrapped
 
     @functools.wraps(handler)
@@ -482,5 +491,7 @@ def instrument_tool(
         return result
 
     if deps.capture_model:
-        model_marker = enable_model_param(sync_wrapped)
+        model_marker = MODEL_PARAM.enable(sync_wrapped)
+    if deps.rationale:
+        rationale_marker = RATIONALE_PARAM.enable(sync_wrapped)
     return sync_wrapped

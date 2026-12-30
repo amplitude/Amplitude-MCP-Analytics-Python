@@ -57,6 +57,7 @@ from .core.serialize import byte_size, payload_byte_size
 from .core.server_scope import ServerScope, current_server_scope
 from .core.tool_call_hook import install_tool_call_hook, was_tool_call_dispatched
 from .core.tool_call_rejection import classify_pre_dispatch_rejection
+from .core.tool_param import MODEL_PARAM, RATIONALE_PARAM
 from .core.tools_list_hook import install_tools_list_hook
 from .errors import (
     build_tool_error,
@@ -253,10 +254,9 @@ class AmplitudeMCPAnalytics:
         Response`` event and on every tool-scope custom event of the same
         invocation.
 
-        The SDK never reads rationale out of tool inputs itself — where it
-        lives (a tool argument, ``_meta``, a header, a derived value) is your
-        convention, and rationale is content-bearing free text, so emitting it
-        is an explicit opt-in. Truncated to 1000 characters; last write wins.
+        Overrides any caller rationale from the SDK-injected argument. Use
+        it to record rationale from your own argument, ``_meta``, a header, or
+        a derived value. Truncated to 1000 characters; last write wins.
         """
         _set_rationale_on_ctx(rationale)
 
@@ -492,6 +492,8 @@ class AmplitudeMCPAnalytics:
                 resolve_identity=resolve_identity,
                 track_tool_calls=self.config.autocapture.tool_calls,
                 capture_model=self.config.capture_model,
+                rationale=self.config.rationale,
+                rationale_fallback=self.config.rationale_fallback,
                 sanitize_error_message=self.config.sanitize_error_message,
                 privacy=self._privacy,
                 capture_param_shape=self.config.param_capture.shape,
@@ -820,24 +822,31 @@ class AmplitudeMCPAnalytics:
         def get_tool_manager() -> Any | None:
             return binding.tool_manager
 
-        def get_model_tool_manager() -> Any | None:
-            return binding.tool_manager if self.config.capture_model else None
+        tool_params = tuple(
+            param
+            for param, enabled in (
+                (MODEL_PARAM, self.config.capture_model), (RATIONALE_PARAM, self.config.rationale),
+            )
+            if enabled
+        )
 
         def install_hooks() -> None:
             # Default server connection / capability events (opt-out via
             # config). Re-asserted at every run so handlers registered after
             # instrument_server are caught.
-            if self.config.autocapture.tools_listed or self.config.capture_model:
+            if self.config.autocapture.tools_listed or tool_params:
                 install_tools_list_hook(
                     low_level,
                     on_tools_listed if self.config.autocapture.tools_listed else None,
-                    get_tool_manager=get_model_tool_manager,
+                    get_tool_manager=get_tool_manager,
+                    tool_params=tool_params,
                 )
-            if self.config.autocapture.tool_calls or self.config.capture_model:
+            if self.config.autocapture.tool_calls or tool_params:
                 install_tool_call_hook(
                     low_level,
                     on_tool_call_settled if self.config.autocapture.tool_calls else None,
-                    get_tool_manager=get_model_tool_manager,
+                    get_tool_manager=get_tool_manager,
+                    tool_params=tool_params,
                 )
 
         def on_initialized(scope: ServerScope, request_context: Any | None = None) -> None:
@@ -897,7 +906,7 @@ class AmplitudeMCPAnalytics:
             install_v2_observer(
                 low_level,
                 get_tool_manager=get_tool_manager,
-                capture_model=self.config.capture_model,
+                tool_params=tool_params,
                 make_scope=make_scope,
                 on_initialized=on_initialized,
                 on_ended=on_ended,

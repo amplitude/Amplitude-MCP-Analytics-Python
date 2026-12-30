@@ -245,10 +245,9 @@ class McpRequestInfo:
     method: McpRequestMethod | None = None
     size_bytes: int | None = None
     rationale: str | None = None
-    """Host-supplied rationale for this invocation ("why the agent called this
-    tool") — set via ``set_rationale``, never sniffed from tool inputs by the
-    SDK. Emitted as the reserved ``[MCP] Rationale`` property on every
-    tool-scope event lowered from this ctx."""
+    """Rationale for this invocation ("why the agent called this tool").
+    Emitted as the reserved ``[MCP] Rationale`` property on tool-scope events
+    lowered from this ctx after the value is set."""
     response_http_status: int | None = None
     """Transport-level HTTP status of the response to this call, emitted as the
     reserved ``[MCP] Response HTTP Status`` property. Host-supplied — intended
