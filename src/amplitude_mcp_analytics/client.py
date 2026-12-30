@@ -841,10 +841,10 @@ class AmplitudeMCPAnalytics:
                 )
 
         def on_initialized(scope: ServerScope, request_context: Any | None = None) -> None:
-            if not self.config.autocapture.session_lifecycle or scope.ctx is None:
+            if not (self.config.autocapture.session_lifecycle or self.config.autocapture.server_events):
                 return
             ctx = resolved_request_ctx(scope, request_context)
-            if ctx is None:
+            if ctx is None or scope.ctx is None:
                 return
             # Keep request-local attribution out of the connection fallback.
             scope.ctx = replace(
@@ -856,6 +856,9 @@ class AmplitudeMCPAnalytics:
                 oauth_scopes=None,
                 oauth_resource=None,
             )
+            self._server_ctx = scope.ctx
+            if not self.config.autocapture.session_lifecycle:
+                return
             if scope.transport_persists:
                 peer = ctx.client or McpClientInfo()
                 scope.session_end_ctx = replace(
@@ -867,7 +870,6 @@ class AmplitudeMCPAnalytics:
                         name_source=peer.name_source,
                     ),
                 )
-            self._server_ctx = scope.ctx
             scope.session_start = time.perf_counter()
             emit_session_initialized(self._amplitude, ctx, self._privacy)
 
@@ -887,6 +889,10 @@ class AmplitudeMCPAnalytics:
             current = get_current_context()
             if isinstance(current, McpToolContext):
                 return current
+            request_context = current_request_context()
+            if scope.identity_resolver is not None:
+                if request_context is not None or ctx.identity.resolved_from != "authInfo":
+                    return resolved_request_ctx(scope, request_context)
             if ctx.identity.resolved_from != "anonymous":
                 return ctx
             return build_server_context(

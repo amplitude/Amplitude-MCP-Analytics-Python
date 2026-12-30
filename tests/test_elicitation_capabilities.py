@@ -17,7 +17,7 @@ from mcp.types import (
     JSONRPCResponse,
 )
 
-from amplitude_mcp_analytics import MCPAnalyticsConfig
+from amplitude_mcp_analytics import MCPAnalyticsConfig, SetIdentityInput
 from amplitude_mcp_analytics.core.build_context import _resolve_client_capabilities
 from amplitude_mcp_analytics.core.client_capabilities import read_client_capabilities
 from amplitude_mcp_analytics.core.mcp import current_request_context, unwrap_server
@@ -99,14 +99,15 @@ def test_capability_precedence(envelope, meta, expected) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("action", "mode", "tool_scope", "enabled"), [
-    ("accept", "form", True, True),
-    ("decline", "form", False, True),
-    ("cancel", "url", True, True),
-    ("error", "form", True, True),
-    ("accept", "form", True, False),
+@pytest.mark.parametrize(("action", "mode", "tool_scope", "enabled", "lifecycle"), [
+    ("accept", "form", True, True, True),
+    ("decline", "form", False, True, True),
+    ("cancel", "url", True, True, True),
+    ("error", "form", True, True, True),
+    ("accept", "form", True, False, False),
+    ("accept", "form", False, True, False),
 ])
-async def test_elicitation_round_trip(action, mode, tool_scope, enabled) -> None:
+async def test_elicitation_round_trip(action, mode, tool_scope, enabled, lifecycle) -> None:
     if V2:
         from mcp.server.mcpserver import MCPServer
     else:
@@ -125,7 +126,8 @@ async def test_elicitation_round_trip(action, mode, tool_scope, enabled) -> None
     a = MockAmplitudeMCPAnalytics(
         server_name="server", server_version="1",
         config=MCPAnalyticsConfig(
-            autocapture={"server_events": enabled}, sanitize_error_message=sanitize,
+            autocapture={"server_events": enabled, "session_lifecycle": lifecycle},
+            sanitize_error_message=sanitize,
         ),
     )
     server = MCPServer("server")
@@ -159,7 +161,12 @@ async def test_elicitation_round_trip(action, mode, tool_scope, enabled) -> None
     registered = a.instrument_tool(elicit, name="elicit") if tool_scope else elicit
     server.tool()(registered)
     low_level, _ = unwrap_server(server)
-    a.instrument_server(server, user_id="user-1")
+    resolver = None
+    if not lifecycle:
+        def resolver(_auth_info):
+            return SetIdentityInput(user_id="resolved-user")
+
+    a.instrument_server(server, user_id="user-1", resolve_identity=resolver)
 
     async with create_client_server_memory_streams() as ((read, write), (sr, sw)):
         async with anyio.create_task_group() as tg:
@@ -177,10 +184,9 @@ async def test_elicitation_round_trip(action, mode, tool_scope, enabled) -> None
                 await _request(write, 2, "tools/list")
                 assert _rpc(await read.receive()).id == 2
                 declarations = {} if action == "cancel" else {"sampling": {"tools": {}}}
+                meta = {("clientCapabilities" if action == "decline" else META): declarations}
                 await _request(write, 3, "tools/call", {
-                    "name": "elicit", "arguments": {}, "_meta": {
-                        ("clientCapabilities" if action == "decline" else META): declarations,
-                    },
+                    "name": "elicit", "arguments": {}, "_meta": meta if lifecycle else {},
                 })
                 outbound = _rpc(await read.receive())
                 assert outbound.method == "elicitation/create"
@@ -205,11 +211,15 @@ async def test_elicitation_round_trip(action, mode, tool_scope, enabled) -> None
     if not enabled:
         assert not events
         return
-    assert a.get_events("[MCP] Session Initialized")[0]["event_properties"][CAPS] == FLATTENED
+    if lifecycle:
+        assert a.get_events("[MCP] Session Initialized")[0]["event_properties"][CAPS] == FLATTENED
+    else:
+        assert not a.get_events("[MCP] Session Initialized")
+        assert not a.get_events("[MCP] Session Ended")
     assert a.get_events("[MCP] Tools Listed")[0]["event_properties"][CAPS] == FLATTENED
     assert len(events) == 1
     props = events[0]["event_properties"]
-    assert events[0]["user_id"] == "user-1"
+    assert events[0]["user_id"] == ("user-1" if lifecycle else "resolved-user")
     assert props.get("[MCP] Tool Name") == ("elicit" if tool_scope else None)
     if tool_scope and action != "cancel":
         assert props[CAPS] == ["sampling", "sampling.tools"]
