@@ -195,6 +195,24 @@ folded into `[MCP] Client Name`.
 See [Client identity](./docs/events.md#client-identity) for the source values
 and detection rules.
 
+### Model attribution and OAuth
+
+On tool calls, the SDK prefers model metadata supplied by the MCP client.
+If it is missing, the optional `llm_model` property advertised on instrumented
+FastMCP/MCPServer tools lets clients self-report a model ID. Self-reported IDs
+are unverified; empty or `unknown` reports are ignored. The synthetic value
+never reaches the handler or counts toward parameter capture or request size.
+An application-defined `llm_model` is left unchanged.
+
+Set `MCPAnalyticsConfig(capture_model=False)` **before submitting a server to
+the ChatGPT or Claude app directories**. This disables the synthetic property,
+not attribution from client metadata.
+
+The SDK records authentication type and available OAuth client ID, scopes, and
+resource per request. An explicit `auth_type` passed to `instrument_server`
+wins over inference. Token and credential header values are not sent. See the
+[event reference](./docs/events.md#shared-properties).
+
 ## Identity
 
 `user_id` must match whatever you already send to Amplitude for the same user.
@@ -242,13 +260,13 @@ one call raises `ValueError`.
 
 The `resolve_identity` callback receives the request's auth info as a plain
 dict — the access-token information produced by the MCP server's token
-verifier (`client_id`, `scopes`, `subject`, and optional claims). The SDK passes
-this value to your resolver but never emits it. Your resolver owns the mapping
+verifier (`client_id`, `scopes`, `subject`, and optional claims), excluding the
+raw token. Your resolver owns the mapping
 and may ignore `auth_info` in favor of identity your application already made
 available through trusted request-local state. One transport nuance the SDK
 absorbs for you:
 under **stateful** Streamable HTTP the session runs in a different task than
-the HTTP request, so the SDK reads the token from the request's ASGI scope —
+the HTTP request, so the SDK reads the auth claims from the request's ASGI scope —
 the SDK's `get_access_token()` contextvar alone is not visible there.
 
 Resolution order (first match wins): `set_identity()` → `resolve_identity()` →

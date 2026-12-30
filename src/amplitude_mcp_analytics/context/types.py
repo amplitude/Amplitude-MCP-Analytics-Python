@@ -131,9 +131,9 @@ class ResolveClientInfoInput:
     """Per-request inputs supplied to :data:`ClientInfoResolver`."""
 
     auth_info: dict[str, Any] | None = None
-    """Verified OAuth claims for this request, when available."""
+    """Verified OAuth claims for this request, without the access token."""
     headers: Mapping[str, str] | None = None
-    """Request headers for HTTP transports; absent over stdio."""
+    """Non-credential headers for HTTP transports; absent over stdio."""
 
 
 ClientInfoResolver = Callable[
@@ -187,6 +187,8 @@ class McpServerContext:
     custom event, and the ctx is the one seam all of them share. ``None`` means
     pass-through. Internal."""
     correlation: McpCorrelation | None = field(default=None, kw_only=True)
+    oauth_scopes: list[str] | None = field(default=None, kw_only=True)
+    oauth_resource: str | None = field(default=None, kw_only=True)
 
 
 class ToolParamCapture(TypedDict, total=False):
@@ -268,3 +270,5 @@ class McpToolContext(McpServerContext):
     request: McpRequestInfo | None = None
     error: McpToolError | None = None
     """Populated on failure — classified by ``classify_error`` or ``build_tool_error``."""
+    model_name: str | None = field(default=None, kw_only=True)
+    model_source: Literal["client-metadata", "self-reported"] | None = field(default=None, kw_only=True)

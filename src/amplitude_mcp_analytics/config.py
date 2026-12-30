@@ -194,6 +194,7 @@ class MCPAnalyticsConfig:
         dry_run: bool = False,
         autocapture: bool | AutocaptureConfig | None = None,
         emit_anonymous_event: bool = False,
+        capture_model: bool = True,
         sanitize_error_message: ErrorMessageSanitizer | None = None,
         sanitize_rationale: RationaleSanitizer | None = None,
         redact_pii: bool = True,
@@ -215,6 +216,7 @@ class MCPAnalyticsConfig:
         #: synthetic ``device_id``, so emitting them inflates unique-user/device
         #: counts with values that never recur. Default ``False`` (dropped).
         self.emit_anonymous_event = emit_anonymous_event
+        self.capture_model = capture_model
         #: Rewrite or drop ``[MCP] Error Message`` before it is emitted. Left
         #: ``None``, the message is still passed through built-in PII redaction.
         self.sanitize_error_message = (

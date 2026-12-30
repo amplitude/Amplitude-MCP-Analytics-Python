@@ -196,6 +196,8 @@ properties:
 | `[MCP] Client Surface` | string | when identified | `cli`, `desktop`, or `vscode` |
 | `[MCP] Client Family Source` | string | always | `client-name`, `user-agent`, or `none` |
 | `[MCP] OAuth Client ID` | string | when authenticated or resolved | OAuth client registration id for this request; never folded into the client name |
+| `[MCP] OAuth Scopes` | array of strings | when available | Trimmed, deduplicated, sorted non-empty scopes from a list or whitespace-delimited string |
+| `[MCP] OAuth Resource` | string | when available | Trimmed resource identifier; URLs omit credentials, query, and fragment |
 | `[MCP] User Agent` | string | when available | Raw HTTP `User-Agent` or a value supplied by the host. Omitted when unavailable |
 | `[MCP] Server Name` | string | always | `server_name` from the client options |
 | `[MCP] Server Version` | string | when set | `server_version` from the client options (always set when instrumented through `instrument_server`) |
@@ -203,7 +205,10 @@ properties:
 | `[MCP] Transport` | string | always | `stdio`, `streamable-http`, or `sse`, auto-detected from the message stream (or the `transport=` override on `instrument_server`). `sse` — the deprecated HTTP+SSE transport — is a **Python-SDK-only addition**; the Node SDK emits only `stdio`/`streamable-http` |
 | `[MCP] Anchor Type` | string | always | `session-id`, `trace`, `process`, or `anonymous` — see [Correlation anchor](#correlation-anchor) |
 | `[MCP] Protocol Version` | string | when known | `MCP-Protocol-Version` HTTP header, then namespaced request metadata, then compatibility `_meta.protocolVersion`, then the negotiated version from a successful initialize on this connection. An explicit host version is used when no other source is available |
-| `[MCP] Auth Type` | string | when configured | The `auth_type` passed to `instrument_server` (e.g. `oauth`); values are server-specific |
+| `[MCP] Auth Type` | string | when available | Explicit `auth_type` on `instrument_server`, otherwise request auth claims (`oauth` when client ID, scopes, or resource is present; otherwise `bearer`), then the HTTP authorization scheme (`bearer` or `basic`), then `x-api-key` presence (`api-key`) |
+
+Inferred authentication and OAuth properties are request-local. Raw access
+tokens and credential headers are excluded from telemetry and resolver inputs.
 
 On top of these, any **`extra`** enrichment bags in scope ride along as
 event properties: the server-scope bag (`extra=` in `instrument_server`)
@@ -325,6 +330,16 @@ The default tool-execution event — one per call of a handler wrapped with
 | `[MCP] Error HTTP Status` | number | on failure, when the failure carried one | HTTP status attached to the tool's failure (the tool's, not the transport's) — see [Error classification](#error-classification) |
 | `[MCP] Error Fingerprint` | string | when non-empty | Existing structured fingerprint, including caller overrides, even when the message is dropped |
 | `[MCP] Error Message Normalized` | string | when final message is non-empty | Derived from the capped error message |
+| `[MCP] Model Name` | string | when available | Trimmed model ID |
+| `[MCP] Model Source` | string | when model name is present | `client-metadata` or `self-reported` |
+
+Model attribution prefers `_meta["io.modelcontextprotocol/aiInvocation"].model`,
+then `_meta["x-codex-turn-metadata"].model`, then a non-empty, non-`unknown`
+optional `llm_model` report from an instrumented tool's input. Self-reported
+values are unverified. The SDK strips only its synthetic property before
+validation, handler invocation, parameter capture, and request sizing. Use
+`MCPAnalyticsConfig(capture_model=False)` before submitting to the ChatGPT or
+Claude app directories; passive metadata remains enabled.
 
 The tool-scope `extra` bag (from the tool metadata) and the server-scope bag
 both ride along as additional properties. The bag is read at emit time, so a
@@ -799,7 +814,7 @@ default events plus custom events emitted through `track_server_event` /
 | -- | -- | -- |
 | `[MCP] Anchor Type` | string | All |
 | `[MCP] Attempted Tool Name` | string | `Tool Call Rejected` |
-| `[MCP] Auth Type` | string | All (when configured) |
+| `[MCP] Auth Type` | string | All (when available) |
 | `[MCP] Client Family` | string | All |
 | `[MCP] Client Family Source` | string | All |
 | `[MCP] Client Name` | string | All |
@@ -819,6 +834,11 @@ default events plus custom events emitted through `track_server_event` /
 | `[MCP] Feedback Tool Names` | string[] | `Feedback Submitted`, when at least one name matched the server's registry |
 | `[MCP] Error Type` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` |
 | `[MCP] Is Error` | boolean | `Tools Listed`, `Tool Call Response`, `Tool Call Rejected` |
+| `[MCP] Model Name` | string | Tool-scope (when available) |
+| `[MCP] Model Source` | string | Tool-scope (when model name is present) |
+| `[MCP] OAuth Client ID` | string | All (when available) |
+| `[MCP] OAuth Resource` | string | All (when available) |
+| `[MCP] OAuth Scopes` | string[] | All (when available) |
 | `[MCP] Param Count` | number | `Tool Call Response` (argument-taking handlers, shape capture enabled) |
 | `[MCP] Param Fingerprint` | string | `Tool Call Response` (argument-taking handlers, shape capture enabled) |
 | `[MCP] Param Keys` | string[] | `Tool Call Response` (argument-taking handlers, shape capture enabled) |

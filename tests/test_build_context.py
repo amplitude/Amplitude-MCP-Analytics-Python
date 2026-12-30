@@ -448,7 +448,12 @@ def test_client_info_resolver_wins_as_a_pair_and_oauth_id_is_separate() -> None:
         client=McpClientInfo(name="handshake", version="1"),
     )
     access_token = SimpleNamespace(
-        model_dump=lambda: {"client_id": "registration-123", "client_name": "claim-name"}
+        model_dump=lambda *, exclude: {
+            key: value for key, value in {
+                "client_id": "registration-123", "client_name": "claim-name",
+                "token": "synthetic-token",
+            }.items() if key not in exclude
+        }
     )
     request = SimpleNamespace(
         headers={"x-client-name": "header-name", "user-agent": "ua"},

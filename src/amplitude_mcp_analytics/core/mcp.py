@@ -10,13 +10,16 @@ from __future__ import annotations
 import functools
 import importlib
 import inspect
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import Context, ContextVar, copy_context
+from dataclasses import replace
 from typing import Any, Literal
 
 from ..context.client_attribution import client_string, record_handshake
 from ..exceptions import ConfigurationError
+from .model_tool_param import advertise_model_param, reported_model, split_model_param
 from .server_scope import ServerScope, current_server_scope, scope_var
 from .tool_call_hook import mark_tool_callback_entered, observe_tool_call
 from .tools_list_hook import observe_tools_list
@@ -27,6 +30,7 @@ __all__ = [
     "lookup_registered_tool",
     "mcp_types",
     "read_request_header",
+    "request_auth_scheme",
     "request_headers",
     "request_auth_info",
     "request_meta_value",
@@ -42,6 +46,7 @@ cross-SDK schema parity."""
 
 _types_module: Any = None
 _request_context: ContextVar[Any] = ContextVar("amplitude_mcp_request_context", default=None)
+_CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "cookie", "set-cookie"}
 
 
 def mcp_types() -> Any:
@@ -190,7 +195,8 @@ def _wrap_v2_tool_callback(tool_manager: Any, name: Any) -> None:
 def install_v2_observer(
     server: Any,
     *,
-    tool_manager: Any | None,
+    get_tool_manager: Callable[[], Any | None],
+    capture_model: bool = False,
     make_scope: Callable[[], ServerScope],
     on_initialized: Callable[[ServerScope], None],
     on_ended: Callable[[ServerScope, float], None],
@@ -239,14 +245,35 @@ def install_v2_observer(
                     scope.ctx.transport = evidence
                 scope.transport_resolved = True
             params = ctx.params if isinstance(ctx.params, Mapping) else {}
-            if ctx.method == "tools/call" and on_called is not None:
-                _wrap_v2_tool_callback(tool_manager, params.get("name"))
-                return await observe_tool_call(
-                    params.get("name"), params.get("arguments"),
-                    lambda: call_next(ctx), on_called,
+            if ctx.method == "tools/call":
+                tool_manager = get_tool_manager()
+                name, arguments = params.get("name"), params.get("arguments")
+                model_param = split_model_param(tool_manager, name, arguments) if capture_model else None
+                model = None
+                if model_param is not None:
+                    arguments, model = model_param
+                    ctx = replace(ctx, params={**params, "arguments": arguments})
+                    _request_context.set(ctx)
+                model_token = reported_model.set(model)
+                try:
+                    if on_called is None and model_param is None:
+                        return await call_next(ctx)
+                    if on_called is not None:
+                        _wrap_v2_tool_callback(tool_manager, name)
+                    return await observe_tool_call(name, arguments, lambda: call_next(ctx), on_called)
+                finally:
+                    reported_model.reset(model_token)
+            if ctx.method == "tools/list":
+                async def list_tools() -> Any:
+                    result = await call_next(ctx)
+                    return (
+                        advertise_model_param(result, get_tool_manager()) if capture_model else result
+                    )
+
+                return (
+                    await observe_tools_list(list_tools, on_listed)
+                    if on_listed is not None else await list_tools()
                 )
-            if ctx.method == "tools/list" and on_listed is not None:
-                return await observe_tools_list(lambda: call_next(ctx), on_listed)
             result = await call_next(ctx)
             if ctx.method == "initialize":
                 try:
@@ -288,10 +315,7 @@ def current_request_context() -> Any | None:
         return None
 
 
-def read_request_header(request_context: Any | None, name: str) -> str | None:
-    """Case-insensitive header read off the RequestContext's HTTP request
-    (streamable-http / sse), or ``None`` when there is no HTTP request. The
-    ``request`` field is typed ``object`` upstream, so everything is guarded."""
+def _read_header(request_context: Any | None, name: str) -> str | None:
     if request_context is None:
         return None
     request = getattr(request_context, "request", None)
@@ -299,14 +323,20 @@ def read_request_header(request_context: Any | None, name: str) -> str | None:
     if headers is None:
         return None
     try:
-        value = headers.get(name)
+        key = next((key for key in headers.keys() if str(key).lower() == name.lower()), None)
+        value = headers.get(key) if key is not None else None
     except Exception:
         return None
     return value if isinstance(value, str) and value != "" else None
 
 
+def read_request_header(request_context: Any | None, name: str) -> str | None:
+    """Read a non-credential HTTP request header, case-insensitively. @internal"""
+    return None if name.lower() in _CREDENTIAL_HEADERS else _read_header(request_context, name)
+
+
 def request_headers(request_context: Any | None) -> dict[str, str] | None:
-    """HTTP request headers as a plain, SDK-free mapping. @internal"""
+    """HTTP request headers excluding known credential fields. @internal"""
     if request_context is None:
         return None
     request = getattr(request_context, "request", None)
@@ -314,9 +344,25 @@ def request_headers(request_context: Any | None) -> dict[str, str] | None:
     if headers is None:
         return None
     try:
-        return {str(key): str(value) for key, value in headers.items()}
+        return {str(key): str(headers[key]) for key in headers.keys()
+                if str(key).lower() not in _CREDENTIAL_HEADERS}
     except Exception:
         return None
+
+
+def request_auth_scheme(request_context: Any | None) -> str | None:
+    """Return only the authorization scheme or API key presence. @internal"""
+    scheme = re.match(r"^(bearer|basic)\s", _read_header(request_context, "authorization") or "", re.I)
+    if scheme is not None:
+        return scheme.group(1).lower()
+    request = getattr(request_context, "request", None)
+    headers = getattr(request, "headers", None)
+    try:
+        if headers is not None and any(str(key).lower() == "x-api-key" for key in headers.keys()):
+            return "api-key"
+    except Exception:
+        pass
+    return None
 
 
 def request_meta_value(request_context: Any | None, key: str) -> Any | None:
@@ -341,23 +387,28 @@ def request_meta_value(request_context: Any | None, key: str) -> Any | None:
 
 
 def request_auth_info(request_context: Any | None) -> dict[str, Any] | None:
-    """Auth info for the ``resolve_identity`` callback, as a plain dict.
+    """Request auth claims for telemetry and resolvers, excluding the token.
 
     Primary source: the authenticated user on the HTTP request's ASGI scope
     (set by the SDK's ``AuthContextMiddleware``/bearer middleware) — its
-    ``access_token`` carries token/client_id/scopes/expires_at. Fallback: the
+    ``access_token`` carries client_id/scopes/expires_at/resource. Fallback: the
     SDK's ``get_access_token()`` contextvar, which is only visible in the
     handler task under stateless HTTP (in stateful mode the session runs in a
     different task than the ASGI request).
     """
-    request = getattr(request_context, "request", None) if request_context is not None else None
+    if request_context is None:
+        return None
+    direct = getattr(request_context, "auth_info", None)
+    if isinstance(direct, Mapping):
+        return {key: direct[key] for key in direct if key != "token"}
+    request = getattr(request_context, "request", None)
     scope = getattr(request, "scope", None)
     user = None
     if isinstance(scope, dict):
         user = scope.get("user")
     access_token = getattr(user, "access_token", None)
 
-    if access_token is None:
+    if access_token is None and request is not None:
         try:
             auth_module = importlib.import_module("mcp.server.auth.middleware.auth_context")
             access_token = auth_module.get_access_token()
@@ -369,14 +420,14 @@ def request_auth_info(request_context: Any | None) -> dict[str, Any] | None:
     model_dump = getattr(access_token, "model_dump", None)
     if callable(model_dump):
         try:
-            dumped = model_dump()
+            dumped = model_dump(exclude={"token"})
             if isinstance(dumped, dict):
-                return dumped
+                return {key: dumped[key] for key in dumped if key != "token"}
         except Exception:
             pass
     return {
-        "token": getattr(access_token, "token", None),
         "client_id": getattr(access_token, "client_id", None),
         "scopes": getattr(access_token, "scopes", None),
         "expires_at": getattr(access_token, "expires_at", None),
+        "resource": getattr(access_token, "resource", None),
     }
