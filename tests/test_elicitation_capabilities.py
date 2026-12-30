@@ -70,6 +70,22 @@ def test_capability_paths_match_javascript_depth_and_sorting() -> None:
     assert read_client_capabilities([True]) is None
 
 
+def test_capability_count_and_utf16_path_length_caps() -> None:
+    expected = [f"cap{i:02d}" for i in range(70)]
+    assert read_client_capabilities(dict.fromkeys(reversed(expected), True)) == expected[:64]
+
+    top = "a" * 100
+    nested = "x" * 95
+    unicode_path = "😀" * 50
+    assert read_client_capabilities({
+        top: True,
+        top + "a": {"child": True},
+        "root": {nested: True, nested + "x": True},
+        unicode_path: True,
+        unicode_path + "a": True,
+    }) == [top, "root", f"root.{nested}", unicode_path]
+
+
 @pytest.mark.parametrize(("envelope", "meta", "expected"), [
     ({META: {"envelope": True}}, {META: {}}, ["envelope"]),
     ({META: False, "clientCapabilities": {"legacy": True}}, {META: {}}, None),

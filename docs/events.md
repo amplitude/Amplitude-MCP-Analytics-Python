@@ -317,7 +317,8 @@ envelope, then the same key in `_meta`, then `clientCapabilities` in the envelop
 and in `_meta`. If none of those values is an object it falls back to the
 initialize handshake. An explicit empty object clears inherited capabilities;
 empty arrays are never emitted. Only object- and `true`-valued keys contribute
-paths, up to three levels deep. The SDK ignores `experimental` at every level,
+paths, up to three levels deep. Paths longer than 100 UTF-16 code units are
+skipped, and only the first 64 sorted paths are kept. The SDK ignores `experimental` at every level,
 as well as arrays, false, null, and other scalar values.
 
 ## `[MCP] Tool Call Response`
