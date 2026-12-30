@@ -165,10 +165,12 @@ async def test_legacy_http_server_scope_elicitation_resolves_identity() -> None:
         server_version="1",
         config=MCPAnalyticsConfig(autocapture={"server_events": True, "session_lifecycle": False}),
     )
-    analytics.instrument_server(
-        server, user_id="static-user",
-        resolve_identity=lambda _: SetIdentityInput(user_id="resolved-user"),
-    )
+    def resolve_identity(_auth_info):
+        ctx = current_request_context()
+        user_id = "request-user" if ctx is not None and ctx.method == "tools/call" else "other-user"
+        return SetIdentityInput(user_id=user_id)
+
+    analytics.instrument_server(server, user_id="static-user", resolve_identity=resolve_identity)
 
     @server.tool()
     async def confirm() -> str:
@@ -189,8 +191,11 @@ async def test_legacy_http_server_scope_elicitation_resolves_identity() -> None:
 
     events = analytics.get_events("[MCP] Elicitation Completed")
     assert len(events) == 1
-    assert events[0]["user_id"] == "resolved-user"
-    assert "[MCP] Tool Name" not in events[0]["event_properties"]
+    assert events[0]["user_id"] == "request-user"
+    props = events[0]["event_properties"]
+    assert "[MCP] Tool Name" not in props
+    assert props["[MCP] Transport"] == "streamable-http"
+    assert props["[MCP] Protocol Version"] == "2025-11-25"
     assert not analytics.get_events(INITIALIZED)
     assert not analytics.get_events(ENDED)
 

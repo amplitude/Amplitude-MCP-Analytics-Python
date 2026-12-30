@@ -224,7 +224,7 @@ async def test_elicitation_round_trip(action, mode, tool_scope, enabled, lifecyc
     props = events[0]["event_properties"]
     assert events[0]["user_id"] == ("user-1" if lifecycle else "resolved-user")
     assert props.get("[MCP] Tool Name") == ("elicit" if tool_scope else None)
-    if tool_scope and action != "cancel":
+    if lifecycle and action != "cancel":
         assert props[CAPS] == ["sampling", "sampling.tools"]
     elif tool_scope:
         assert CAPS not in props
