@@ -121,6 +121,19 @@ def request_client_info(ctx: Any) -> Any:
     return getattr(params, "client_info", None) or getattr(params, "clientInfo", None)
 
 
+def request_client_capabilities(ctx: Any) -> list[str] | None:
+    """Read the handshake capabilities exposed by the upstream session. @internal"""
+    params = getattr(getattr(ctx, "session", None), "client_params", None)
+    capabilities = getattr(params, "capabilities", None)
+    try:
+        dump = getattr(capabilities, "model_dump", None)
+        if callable(dump):
+            capabilities = dump(by_alias=True, exclude_unset=True)
+        return read_client_capabilities(capabilities)
+    except Exception:
+        return None
+
+
 def request_protocol_version(ctx: Any) -> str | None:
     """Protocol version exposed by the SDK, excluding the client's offer. @internal"""
     # The v2 initialize middleware context can still hold the default version.

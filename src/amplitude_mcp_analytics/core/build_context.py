@@ -48,6 +48,7 @@ from .mcp import (
     read_request_header,
     request_auth_info,
     request_auth_scheme,
+    request_client_capabilities,
     request_client_info,
     request_envelope_value,
     request_headers,
@@ -320,7 +321,7 @@ def _resolve_client_capabilities(
             capabilities = read_client_capabilities(read(request_context, key))
             if capabilities is not None:
                 return capabilities or None
-    return inherited or None
+    return inherited or request_client_capabilities(request_context) or None
 
 
 def _resolve_protocol_version(request_context: Any | None) -> str | None:

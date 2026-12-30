@@ -195,6 +195,38 @@ async def test_legacy_http_server_scope_elicitation_resolves_identity() -> None:
     assert not analytics.get_events(ENDED)
 
 
+@pytest.mark.skipif(not V2, reason="Requires MCP 2.x")
+async def test_legacy_http_inherits_handshake_capabilities() -> None:
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+    from mcp.types import ElicitResult, RequestParamsMeta
+
+    server = MCPServer("http-compat")
+    analytics = MockAmplitudeMCPAnalytics(server_name="http-compat", server_version="1")
+    analytics.instrument_server(server, user_id="http-user")
+
+    async def decline(_context, _params):
+        return ElicitResult(action="decline")
+
+    async with http_server(server.streamable_http_app(json_response=True)) as url:
+        async with Client(url, mode="legacy", elicitation_callback=decline, read_timeout_seconds=10) as client:
+            for meta in (
+                None,
+                RequestParamsMeta(clientCapabilities={"sampling": {"tools": {}}}),
+                RequestParamsMeta(clientCapabilities={}),
+            ):
+                await client.list_tools(meta=meta, cache_mode="bypass")
+
+    initialized = analytics.get_events(INITIALIZED)
+    key = "[MCP] Client Capabilities"
+    capabilities = ["elicitation", "elicitation.form", "elicitation.url"]
+    assert initialized[0]["event_properties"][key] == capabilities
+    listed = analytics.get_events("[MCP] Tools Listed")
+    assert [event["event_properties"].get(key) for event in listed] == [
+        capabilities, ["sampling", "sampling.tools"], None,
+    ]
+
+
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
 async def test_streamable_http_transport_and_client_isolation(mode: str) -> None:
     if mode != "legacy" and not V2:
