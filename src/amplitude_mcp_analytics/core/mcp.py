@@ -18,7 +18,10 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from ..context.client_attribution import client_string, record_handshake
+from ..context.types import McpServerContext
 from ..exceptions import ConfigurationError
+from .client_capabilities import read_client_capabilities
+from .elicitation import ElicitationOutcome, observe_session
 from .model_tool_param import advertise_model_param, reported_model, split_model_param
 from .server_scope import ServerScope, current_server_scope, scope_var
 from .tool_call_hook import mark_tool_callback_entered, observe_tool_call
@@ -202,6 +205,8 @@ def install_v2_observer(
     on_ended: Callable[[ServerScope, float], None],
     on_listed: Callable[[dict[str, Any]], None] | None,
     on_called: Callable[[dict[str, Any]], None] | None,
+    on_elicitation: Callable[[McpServerContext, ElicitationOutcome], None] | None = None,
+    get_elicitation_context: Callable[[ServerScope], McpServerContext | None] | None = None,
 ) -> None:
     """Install the provisional v2 seam behind an SDK-free boundary. @internal"""
     from .build_context import resolve_transport_evidence
@@ -239,6 +244,13 @@ def install_v2_observer(
             token = scope_var().set(scope)
         request_token = _request_context.set(ctx)
         try:
+            if on_elicitation is not None and get_elicitation_context is not None:
+                try:
+                    observe_session(
+                        ctx.session, functools.partial(get_elicitation_context, scope), on_elicitation,
+                    )
+                except Exception:
+                    pass
             evidence = resolve_transport_evidence(getattr(ctx, "request", None))
             if evidence in ("streamable-http", "sse") and not scope.transport_resolved:
                 if scope.ctx is not None:
@@ -283,6 +295,9 @@ def install_v2_observer(
                             params.get("clientInfo"),
                             client_string(result.get("protocolVersion"))
                             if isinstance(result, Mapping) else None,
+                        )
+                        scope.ctx.client_capabilities = (
+                            read_client_capabilities(params.get("capabilities")) or None
                         )
                     on_initialized(scope)
                 except Exception:
@@ -363,6 +378,12 @@ def request_auth_scheme(request_context: Any | None) -> str | None:
     except Exception:
         pass
     return None
+
+
+def request_envelope_value(request_context: Any | None, key: str) -> Any | None:
+    """Read a capability declaration from a lifted request envelope. @internal"""
+    envelope = getattr(request_context, "envelope", None)
+    return envelope.get(key) if isinstance(envelope, Mapping) else None
 
 
 def request_meta_value(request_context: Any | None, key: str) -> Any | None:

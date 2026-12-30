@@ -30,6 +30,7 @@ from .context.types import (
     McpTransport,
     SetIdentityInput,
 )
+from .context.vars import get_current_context
 from .context.vars import set_identity as _set_identity_on_ctx
 from .context.vars import set_rationale as _set_rationale_on_ctx
 from .core.build_context import build_server_context
@@ -38,6 +39,7 @@ from .core.delivery import (
     register_exit_hook,
     settle_unflushed_count,
 )
+from .core.elicitation import ElicitationOutcome
 from .core.feedback_tool import (
     FeedbackToolDependencies,
     register_feedback_tool_on_server,
@@ -68,6 +70,7 @@ from .tracking.events import (
     emit_tool_call_rejected,
     emit_tools_listed,
 )
+from .tracking.events.elicitation import emit_elicitation_completed
 from .tracking.instrument_tool import (
     InstrumentToolDependencies,
 )
@@ -847,6 +850,7 @@ class AmplitudeMCPAnalytics:
             scope.ctx = replace(
                 ctx,
                 client=scope.ctx.client,
+                client_capabilities=scope.ctx.client_capabilities,
                 protocol_version=scope.ctx.protocol_version,
                 auth_type=scope.ctx.auth_type,
                 oauth_scopes=None,
@@ -876,6 +880,29 @@ class AmplitudeMCPAnalytics:
                 self._amplitude, scope.session_end_ctx, duration_ms=duration_ms, privacy=self._privacy
             )
 
+        def get_elicitation_context(scope: ServerScope) -> McpServerContext | None:
+            ctx = scope.ctx
+            if ctx is None:
+                return None
+            current = get_current_context()
+            if isinstance(current, McpToolContext):
+                return current
+            if ctx.identity.resolved_from != "anonymous":
+                return ctx
+            return build_server_context(
+                ctx,
+                scope_session_id=scope.captured_session_id,
+                server_identity=scope.identity,
+                logger=logger,
+            )
+
+        def on_elicitation(ctx: McpServerContext, outcome: ElicitationOutcome) -> None:
+            emit_elicitation_completed(
+                self._amplitude, ctx, outcome, sanitize=sanitize, privacy=self._privacy,
+            )
+
+        elicitation_callback = on_elicitation if self.config.autocapture.server_events else None
+
         if is_v2_server(low_level):
             install_v2_observer(
                 low_level,
@@ -886,6 +913,8 @@ class AmplitudeMCPAnalytics:
                 on_ended=on_ended,
                 on_listed=on_tools_listed if self.config.autocapture.tools_listed else None,
                 on_called=on_tool_call_settled if self.config.autocapture.tool_calls else None,
+                on_elicitation=elicitation_callback,
+                get_elicitation_context=get_elicitation_context,
             )
             return server
 
@@ -895,6 +924,8 @@ class AmplitudeMCPAnalytics:
             install_hooks=install_hooks,
             on_initialized=on_initialized,
             on_ended=on_ended,
+            on_elicitation=elicitation_callback,
+            get_elicitation_context=get_elicitation_context,
         )
         return server
 

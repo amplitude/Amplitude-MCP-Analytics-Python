@@ -17,6 +17,7 @@ Amplitude SDKs on the same project.
 | [`[MCP] Session Initialized`](#mcp-session-initialized) | The `initialize` handshake completes | every transport that handshakes | `autocapture.session_lifecycle` |
 | [`[MCP] Session Ended`](#mcp-session-ended) | The run settles (transport close), after an initialized session | stdio, stateful Streamable HTTP (except legacy on `mcp` 2.x), SSE | `autocapture.session_lifecycle` |
 | [`[MCP] Tools Listed`](#mcp-tools-listed) | A `tools/list` request is served | all | `autocapture.tools_listed` |
+| [`[MCP] Elicitation Completed`](#mcp-elicitation-completed) | An outgoing `elicitation/create` request settles | transports that support server-to-client elicitation | `autocapture.server_events` |
 | [`[MCP] Tool Call Response`](#mcp-tool-call-response) | An instrumented tool call settles | all | `autocapture.tool_calls` |
 | [`[MCP] Tool Call Rejected`](#mcp-tool-call-rejected) | A `tools/call` request fails before any tool callback runs | all | `autocapture.tool_calls` |
 | [`[MCP] Feedback Submitted`](#mcp-feedback-submitted) | The opt-in `submit_feedback` tool is called | all | `register_feedback_tool` (not autocapture) |
@@ -33,7 +34,7 @@ session duration.
 and `[MCP] Feedback Submitted` fire on every transport. The feedback event
 fires only when the server opted in with `register_feedback_tool`.
 
-The five autocaptured events require `instrument_server(server)` to have been
+The six autocaptured events require `instrument_server(server)` to have been
 called before the server runs. `instrument_tool` without a bound server is a
 no-op passthrough: the handler runs untouched and nothing is emitted (a
 one-time warning is logged). `[MCP] Feedback Submitted` requires both:
@@ -182,7 +183,7 @@ omits surface when it cannot determine where the client runs.
 
 ## Shared properties
 
-Every event — the five default events *and* custom events emitted through
+Every default event and custom event emitted through
 `track_server_event` / `track_tool_event` — carries these SDK-derived
 properties:
 
@@ -191,6 +192,7 @@ properties:
 | `[MCP] Session ID` | string | always | The lowercase hexadecimal SHA-256 digest of the UTF-8 session id when the anchor is a session id; the literal `no-session` otherwise |
 | `[MCP] Client Name` | string | always | MCP client name from the per-request resolver, namespaced/legacy `_meta`, or handshake; `unknown` when unavailable |
 | `[MCP] Client Version` | string | when known | MCP client version, same sources as the name |
+| `[MCP] Client Capabilities` | string[] | when non-empty | Sorted, deduplicated capability paths from request metadata or the initialize handshake |
 | `[MCP] Client Name Source` | string | always | Origin of the raw name: `host`, `oauth` (explicitly tagged), `request-metadata`, `handshake`, or `none` |
 | `[MCP] Client Family` | string | always | A recognized family from the table above, or `Other` |
 | `[MCP] Client Surface` | string | when identified | `cli`, `desktop`, or `vscode` |
@@ -286,6 +288,37 @@ call time (tools added or removed after startup are reflected).
 | `[MCP] Error Message` | string | on failure | Message of the classified error, then passed through [built-in PII redaction](#redacting-mcp-error-message) |
 | `[MCP] Error Code` | string | on failure, when a specific code is known | Machine-readable error identifier — see [Error classification](#error-classification) |
 | `[MCP] Error Type` | string | on failure | Error category — see [Error classification](#error-classification) |
+
+## `[MCP] Elicitation Completed`
+
+One event for each observed server-to-client `elicitation/create` request
+that settles. This does not include stateless input-required retries. The
+event uses the instrumented tool context active at send time, or the server
+scope if no tool context is active. Disable it with
+`autocapture={"server_events": False}`.
+
+| Property | Type | Present | Value |
+| -- | -- | -- | -- |
+| `[MCP] Elicitation Action` | string | when recognized on success | `accept`, `decline`, or `cancel` |
+| `[MCP] Elicitation Mode` | string | when explicitly provided | `form` or `url` |
+| `[MCP] Response Duration` | number (ms, integer) | always | Round-trip latency |
+| `[MCP] Is Error` | boolean | always | Whether the request failed; `decline` and `cancel` are not errors |
+
+Failures carry the standard error type and fingerprint, and the error code
+when it is numeric or a recognized transport code. The error message is always
+`Elicitation request failed` before [sanitization and redaction](#redacting-mcp-error-message);
+the normalized message is derived from the final message when present. The SDK
+does not capture the client error text, prompt, URL, requested schema, or response content.
+
+### Capability declarations
+
+The SDK prefers `io.modelcontextprotocol/clientCapabilities` in the request
+envelope, then the same key in `_meta`, then `clientCapabilities` in the envelope
+and in `_meta`. If none of those values is an object it falls back to the
+initialize handshake. An explicit empty object clears inherited capabilities;
+empty arrays are never emitted. Only object- and `true`-valued keys contribute
+paths, up to three levels deep. The SDK ignores `experimental` at every level,
+as well as arrays, false, null, and other scalar values.
 
 ## `[MCP] Tool Call Response`
 
@@ -662,7 +695,7 @@ text: its validation errors quote raw argument values, so these rejections
 always emit the fixed sentence `Tool call rejected before the tool ran`. The
 sanitizer and built-in redaction below still run on it.
 
-On Tool Call Response, Tools Listed, and Tool Call Rejected events,
+On Tool Call Response, Tools Listed, Tool Call Rejected, and Elicitation Completed events,
 `[MCP] Error Message` is capped at 500 characters after `sanitize_error_message`
 and built-in PII/custom redaction. Return a replacement string from the
 sanitizer, or `None` to omit the property entirely:
@@ -684,7 +717,8 @@ MCPAnalyticsConfig(sanitize_error_message=lambda message: None)
 ```
 
 It applies to every event that carries the property — `[MCP] Tools Listed`,
-`[MCP] Tool Call Response`, and `[MCP] Tool Call Rejected` — so no code path can
+`[MCP] Tool Call Response`, `[MCP] Tool Call Rejected`, and
+`[MCP] Elicitation Completed` — so no code path can
 bypass it. `[MCP] Error Code` and `[MCP] Error Type` are untouched, which keeps
 failures segmentable with no message text in the event stream.
 
@@ -816,15 +850,18 @@ default events plus custom events emitted through `track_server_event` /
 | `[MCP] Attempted Tool Name` | string | `Tool Call Rejected` |
 | `[MCP] Auth Type` | string | All (when available) |
 | `[MCP] Client Family` | string | All |
+| `[MCP] Client Capabilities` | string[] | All (when non-empty) |
 | `[MCP] Client Family Source` | string | All |
 | `[MCP] Client Name` | string | All |
 | `[MCP] Client Name Source` | string | All |
 | `[MCP] Client Surface` | string | All (when identified) |
 | `[MCP] Client Version` | string | All (when known) |
-| `[MCP] Error Code` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` — only when a specific code is known |
+| `[MCP] Elicitation Action` | string | `Elicitation Completed` (when recognized on success) |
+| `[MCP] Elicitation Mode` | string | `Elicitation Completed` (when explicitly provided) |
+| `[MCP] Error Code` | string | `Tools Listed`, `Tool Call Response`, `Tool Call Rejected`, `Elicitation Completed` — only when a specific code is known |
 | `[MCP] Error HTTP Status` | number | `Tool Call Response` (when the failure carried an HTTP status — the tool's, not the transport's) |
-| `[MCP] Error Message` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` — capped at 500 characters after [`sanitize_error_message`](#redacting-mcp-error-message) and [PII/custom redaction](../README.md#privacy-and-redaction). For `schema_validation` and `unrecognized` rejections, the message before sanitization is always `Tool call rejected before the tool ran` |
-| `[MCP] Error Fingerprint` | string | Existing non-empty structured fingerprint on tool responses, Tools Listed failures, and thrown rejections, even if the message is dropped |
+| `[MCP] Error Message` | string | Failures on `Tools Listed`, `Tool Call Response`, `Tool Call Rejected`, and `Elicitation Completed` — capped at 500 characters after [`sanitize_error_message`](#redacting-mcp-error-message) and [PII/custom redaction](../README.md#privacy-and-redaction). Elicitation failures use a fixed message before sanitization, as do `schema_validation` and `unrecognized` rejections |
+| `[MCP] Error Fingerprint` | string | Existing non-empty structured fingerprint on tool responses, Tools Listed failures, and thrown rejections; also on elicitation failures, based on the fixed message. Present even if sanitization drops the message |
 | `[MCP] Error Message Normalized` | string | Normalization of the capped error message; absent when it is empty or dropped |
 | `[MCP] Feedback Comment` | string | `Feedback Submitted`, only when `capture_comment=True` and the text survived redaction |
 | `[MCP] Feedback Has Comment` | boolean | `Feedback Submitted` |
@@ -832,8 +869,8 @@ default events plus custom events emitted through `track_server_event` /
 | `[MCP] Feedback Reason` | string | `Feedback Submitted`, when the agent sent a known reason |
 | `[MCP] Feedback Solicited` | boolean | `Feedback Submitted`, when the agent sent a boolean |
 | `[MCP] Feedback Tool Names` | string[] | `Feedback Submitted`, when at least one name matched the server's registry |
-| `[MCP] Error Type` | string | `Tools Listed`, `Tool Call Response` (failures), `Tool Call Rejected` |
-| `[MCP] Is Error` | boolean | `Tools Listed`, `Tool Call Response`, `Tool Call Rejected` |
+| `[MCP] Error Type` | string | Failures on `Tools Listed`, `Tool Call Response`, `Tool Call Rejected`, and `Elicitation Completed` |
+| `[MCP] Is Error` | boolean | `Tools Listed`, `Tool Call Response`, `Tool Call Rejected`, `Elicitation Completed` |
 | `[MCP] Model Name` | string | Tool-scope (when available) |
 | `[MCP] Model Source` | string | Tool-scope (when model name is present) |
 | `[MCP] OAuth Client ID` | string | All (when available) |
@@ -848,7 +885,7 @@ default events plus custom events emitted through `track_server_event` /
 | `[MCP] Rationale` | string | Tool-scope (opt-in, via `set_rationale`; [`sanitize_rationale`](#redacting-mcp-rationale) runs first, then [built-in PII redaction](../README.md#privacy-and-redaction)) |
 | `[MCP] Rejection Reason` | string | `Tool Call Rejected` |
 | `[MCP] Request Size` | number | `Tool Call Response` |
-| `[MCP] Response Duration` | number | `Tools Listed`, `Tool Call Response`, `Tool Call Rejected` |
+| `[MCP] Response Duration` | number | `Tools Listed`, `Tool Call Response`, `Tool Call Rejected`, `Elicitation Completed` |
 | `[MCP] Response HTTP Status` | number | `Tool Call Rejected` (HTTP transports); tool-scope when host-supplied via `ctx.request.response_http_status` |
 | `[MCP] Response Size` | number | `Tools Listed`, `Tool Call Response`, `Tool Call Rejected` |
 | `[MCP] Server Name` | string | All |

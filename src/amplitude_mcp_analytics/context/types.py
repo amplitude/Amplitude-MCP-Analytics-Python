@@ -189,6 +189,8 @@ class McpServerContext:
     correlation: McpCorrelation | None = field(default=None, kw_only=True)
     oauth_scopes: list[str] | None = field(default=None, kw_only=True)
     oauth_resource: str | None = field(default=None, kw_only=True)
+    client_capabilities: list[str] | None = field(default=None, kw_only=True)
+    """Client-declared capability names, including dot-separated sub-capabilities."""
 
 
 class ToolParamCapture(TypedDict, total=False):

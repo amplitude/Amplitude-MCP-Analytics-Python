@@ -6,6 +6,7 @@ from __future__ import annotations
 __all__ = [
     "ATTEMPTED_TOOL_NAME_MAX",
     "ERROR_MESSAGE_MAX",
+    "ELICITATION_COMPLETED",
     "EVENT_PROPERTY_KEYS",
     "FEEDBACK_COMMENT_MAX",
     "FEEDBACK_SUBMITTED",
@@ -46,6 +47,7 @@ ERROR_MESSAGE_MAX = 500
 SESSION_INITIALIZED = "[MCP] Session Initialized"
 SESSION_ENDED = "[MCP] Session Ended"
 TOOLS_LISTED = "[MCP] Tools Listed"
+ELICITATION_COMPLETED = "[MCP] Elicitation Completed"
 
 #: Opt-in feedback event. Emitted only for a tool registered with
 #: ``register_feedback_tool``, and never paired with ``[MCP] Tool Call Response``.
@@ -75,6 +77,7 @@ EVENT_PROPERTY_KEYS: dict[str, str] = {
     "client_family": "[MCP] Client Family",
     "client_surface": "[MCP] Client Surface",
     "client_version": "[MCP] Client Version",
+    "client_capabilities": "[MCP] Client Capabilities",
     "oauth_client_id": "[MCP] OAuth Client ID",
     "oauth_scopes": "[MCP] OAuth Scopes",
     "oauth_resource": "[MCP] OAuth Resource",
@@ -110,6 +113,8 @@ EVENT_PROPERTY_KEYS: dict[str, str] = {
     "error_http_status": "[MCP] Error HTTP Status",
     "response_http_status": "[MCP] Response HTTP Status",
     "response_duration": "[MCP] Response Duration",
+    "elicitation_action": "[MCP] Elicitation Action",
+    "elicitation_mode": "[MCP] Elicitation Mode",
     "response_size": "[MCP] Response Size",
     "request_size": "[MCP] Request Size",
     "param_keys": "[MCP] Param Keys",
