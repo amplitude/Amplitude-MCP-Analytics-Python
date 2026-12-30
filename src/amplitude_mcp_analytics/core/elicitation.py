@@ -11,6 +11,8 @@ from typing import Any
 from ..context.types import McpServerContext
 from ..errors import classify_error
 
+_MAX_PENDING_ELICITATIONS = 1024
+
 
 @dataclass(frozen=True)
 class ElicitationOutcome:
@@ -120,6 +122,9 @@ class ElicitationObserver:
         ctx = self._get_context()
         if ctx is None:
             return None
+        self._pending.pop(request_id, None)
+        if len(self._pending) >= _MAX_PENDING_ELICITATIONS:
+            del self._pending[next(iter(self._pending))]
         self._pending[request_id] = _Pending(
             time.perf_counter(), _mode(getattr(message, "params", None)), ctx
         )

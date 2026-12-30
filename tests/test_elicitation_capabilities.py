@@ -18,8 +18,11 @@ from mcp.types import (
 )
 
 from amplitude_mcp_analytics import MCPAnalyticsConfig, SetIdentityInput
+from amplitude_mcp_analytics.context.factory import create_server_context
+from amplitude_mcp_analytics.context.types import McpServerInfo
 from amplitude_mcp_analytics.core.build_context import _resolve_client_capabilities
 from amplitude_mcp_analytics.core.client_capabilities import read_client_capabilities
+from amplitude_mcp_analytics.core.elicitation import ElicitationObserver
 from amplitude_mcp_analytics.core.mcp import current_request_context, unwrap_server
 from amplitude_mcp_analytics.errors import compute_fingerprint
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
@@ -270,3 +273,21 @@ async def test_capabilities_on_modern_requests_without_initialize() -> None:
     events = a.get_events("[MCP] Tools Listed")
     assert [e["event_properties"].get(CAPS) for e in events] == [FLATTENED, None]
     assert not a.get_events("[MCP] Session Initialized")
+
+
+def test_abandoned_elicitations_evict_oldest_pending_request() -> None:
+    ctx = create_server_context(server=McpServerInfo(name="server", version="1"), transport="stdio")
+    completed = []
+    observer = ElicitationObserver(lambda: ctx, lambda *args: completed.append(args))
+    for request_id in range(1025):
+        observer.sending(_message(JSONRPCRequest(
+            jsonrpc="2.0", id=request_id, method="elicitation/create",
+        )))
+
+    assert len(observer._pending) == 1024
+    for request_id in (0, 1, 1024, 1024):
+        observer.received(_message(JSONRPCResponse(
+            jsonrpc="2.0", id=request_id, result={"action": "accept"},
+        )))
+    assert len(completed) == 2
+    assert all(captured is ctx and outcome.action == "accept" for captured, outcome in completed)
