@@ -17,7 +17,7 @@ import pytest
 import uvicorn
 from mcp.types import Implementation
 
-from amplitude_mcp_analytics import SetIdentityInput, set_rationale
+from amplitude_mcp_analytics import MCPAnalyticsConfig, SetIdentityInput, set_rationale
 from amplitude_mcp_analytics.core.mcp import current_request_context
 from amplitude_mcp_analytics.core.server_scope import current_server_scope
 from amplitude_mcp_analytics.testing import MockAmplitudeMCPAnalytics
@@ -151,6 +151,85 @@ async def http_server(app: Any):
     # The task group has awaited shutdown and the listening socket is closed.
     with socket.socket() as probe:
         assert probe.connect_ex(("127.0.0.1", port)) != 0
+
+
+@pytest.mark.skipif(not V2, reason="Requires MCP 2.x")
+async def test_legacy_http_server_scope_elicitation_resolves_identity() -> None:
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+    from mcp.types import ElicitResult
+
+    server = MCPServer("http-compat")
+    analytics = MockAmplitudeMCPAnalytics(
+        server_name="http-compat",
+        server_version="1",
+        config=MCPAnalyticsConfig(autocapture={"server_events": True, "session_lifecycle": False}),
+    )
+    def resolve_identity(_auth_info):
+        ctx = current_request_context()
+        user_id = "request-user" if ctx is not None and ctx.method == "tools/call" else "other-user"
+        return SetIdentityInput(user_id=user_id)
+
+    analytics.instrument_server(server, user_id="static-user", resolve_identity=resolve_identity)
+
+    @server.tool()
+    async def confirm() -> str:
+        ctx = current_request_context()
+        assert ctx is not None
+        result = await ctx.session.elicit_form(
+            "Confirm", {"type": "object", "properties": {}}, related_request_id=ctx.request_id,
+        )
+        return result.action
+
+    async def decline(_context, _params):
+        return ElicitResult(action="decline")
+
+    async with http_server(server.streamable_http_app()) as url:
+        async with Client(url, mode="legacy", elicitation_callback=decline, read_timeout_seconds=10) as client:
+            result = await client.call_tool("confirm")
+            assert result.content[0].text == "decline"
+
+    events = analytics.get_events("[MCP] Elicitation Completed")
+    assert len(events) == 1
+    assert events[0]["user_id"] == "request-user"
+    props = events[0]["event_properties"]
+    assert "[MCP] Tool Name" not in props
+    assert props["[MCP] Transport"] == "streamable-http"
+    assert props["[MCP] Protocol Version"] == "2025-11-25"
+    assert not analytics.get_events(INITIALIZED)
+    assert not analytics.get_events(ENDED)
+
+
+@pytest.mark.skipif(not V2, reason="Requires MCP 2.x")
+async def test_legacy_http_inherits_handshake_capabilities() -> None:
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+    from mcp.types import ElicitResult, RequestParamsMeta
+
+    server = MCPServer("http-compat")
+    analytics = MockAmplitudeMCPAnalytics(server_name="http-compat", server_version="1")
+    analytics.instrument_server(server, user_id="http-user")
+
+    async def decline(_context, _params):
+        return ElicitResult(action="decline")
+
+    async with http_server(server.streamable_http_app(json_response=True)) as url:
+        async with Client(url, mode="legacy", elicitation_callback=decline, read_timeout_seconds=10) as client:
+            for meta in (
+                None,
+                RequestParamsMeta(clientCapabilities={"sampling": {"tools": {}}}),
+                RequestParamsMeta(clientCapabilities={}),
+            ):
+                await client.list_tools(meta=meta, cache_mode="bypass")
+
+    initialized = analytics.get_events(INITIALIZED)
+    key = "[MCP] Client Capabilities"
+    capabilities = ["elicitation", "elicitation.form", "elicitation.url"]
+    assert initialized[0]["event_properties"][key] == capabilities
+    listed = analytics.get_events("[MCP] Tools Listed")
+    assert [event["event_properties"].get(key) for event in listed] == [
+        capabilities, ["sampling", "sampling.tools"], None,
+    ]
 
 
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])

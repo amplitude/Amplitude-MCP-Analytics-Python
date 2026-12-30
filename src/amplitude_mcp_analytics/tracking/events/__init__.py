@@ -1,4 +1,4 @@
-"""The five default events. All emitters are internal — they are called by
+"""Default event emitters. All emitters are internal — they are called by
 ``instrument_server`` / ``instrument_tool``, never by consumers directly."""
 
 from __future__ import annotations

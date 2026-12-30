@@ -18,7 +18,10 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from ..context.client_attribution import client_string, record_handshake
+from ..context.types import McpServerContext
 from ..exceptions import ConfigurationError
+from .client_capabilities import read_client_capabilities
+from .elicitation import ElicitationOutcome, observe_session
 from .server_scope import ServerScope, current_server_scope, scope_var
 from .tool_call_hook import mark_tool_callback_entered, observe_tool_call
 from .tool_param import ToolParam, advertise_tool_params, capture_tool_params
@@ -118,6 +121,19 @@ def request_client_info(ctx: Any) -> Any:
     return getattr(params, "client_info", None) or getattr(params, "clientInfo", None)
 
 
+def request_client_capabilities(ctx: Any) -> list[str] | None:
+    """Read the handshake capabilities exposed by the upstream session. @internal"""
+    params = getattr(getattr(ctx, "session", None), "client_params", None)
+    capabilities = getattr(params, "capabilities", None)
+    try:
+        dump = getattr(capabilities, "model_dump", None)
+        if callable(dump):
+            capabilities = dump(by_alias=True, exclude_unset=True)
+        return read_client_capabilities(capabilities)
+    except Exception:
+        return None
+
+
 def request_protocol_version(ctx: Any) -> str | None:
     """Protocol version exposed by the SDK, excluding the client's offer. @internal"""
     # The v2 initialize middleware context can still hold the default version.
@@ -202,6 +218,8 @@ def install_v2_observer(
     on_ended: Callable[[ServerScope, float], None],
     on_listed: Callable[[dict[str, Any]], None] | None,
     on_called: Callable[[dict[str, Any]], None] | None,
+    on_elicitation: Callable[[McpServerContext, ElicitationOutcome], None] | None = None,
+    get_elicitation_context: Callable[[ServerScope], McpServerContext | None] | None = None,
 ) -> None:
     """Install the provisional v2 seam behind an SDK-free boundary. @internal"""
     from .build_context import resolve_transport_evidence
@@ -239,6 +257,13 @@ def install_v2_observer(
             token = scope_var().set(scope)
         request_token = _request_context.set(ctx)
         try:
+            if on_elicitation is not None and get_elicitation_context is not None:
+                try:
+                    observe_session(
+                        ctx.session, functools.partial(get_elicitation_context, scope), on_elicitation,
+                    )
+                except Exception:
+                    pass
             evidence = resolve_transport_evidence(getattr(ctx, "request", None))
             if evidence in ("streamable-http", "sse") and not scope.transport_resolved:
                 if scope.ctx is not None:
@@ -276,6 +301,9 @@ def install_v2_observer(
                             params.get("clientInfo"),
                             client_string(result.get("protocolVersion"))
                             if isinstance(result, Mapping) else None,
+                        )
+                        scope.ctx.client_capabilities = (
+                            read_client_capabilities(params.get("capabilities")) or None
                         )
                     on_initialized(scope)
                 except Exception:
@@ -356,6 +384,12 @@ def request_auth_scheme(request_context: Any | None) -> str | None:
     except Exception:
         pass
     return None
+
+
+def request_envelope_value(request_context: Any | None, key: str) -> Any | None:
+    """Read a capability declaration from a lifted request envelope. @internal"""
+    envelope = getattr(request_context, "envelope", None)
+    return envelope.get(key) if isinstance(envelope, Mapping) else None
 
 
 def request_meta_value(request_context: Any | None, key: str) -> Any | None:

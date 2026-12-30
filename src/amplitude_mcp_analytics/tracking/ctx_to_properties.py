@@ -53,6 +53,8 @@ def ctx_to_amplitude_fields(ctx: McpServerContext) -> AmplitudeFields:
     ):
         if value is not None:
             event_fields[key] = value
+    if ctx.client_capabilities:
+        event_fields["client_capabilities"] = ctx.client_capabilities
     if ctx.server.version is not None:
         event_fields["server_version"] = ctx.server.version
     if ctx.server.type is not None:
