@@ -41,13 +41,16 @@ from ..context.types import (
     McpToolMeta,
     ResolveClientInfoInput,
 )
+from .client_capabilities import read_client_capabilities
 from .identity import ServerIdentity, resolve_identity_from_chain
 from .mcp import (
     current_request_context,
     read_request_header,
     request_auth_info,
     request_auth_scheme,
+    request_client_capabilities,
     request_client_info,
+    request_envelope_value,
     request_headers,
     request_meta_value,
     request_protocol_version,
@@ -74,6 +77,7 @@ _process_anchor_lock = threading.Lock()
 _process_anchor: tuple[int, str] | None = None
 
 _META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
+_META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 _META_AI_INVOCATION = "io.modelcontextprotocol/aiInvocation"
 _META_CODEX_TURN_METADATA = "x-codex-turn-metadata"
 _META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
@@ -309,6 +313,17 @@ def _resolve_client_info(
     )
 
 
+def _resolve_client_capabilities(
+    request_context: Any | None, inherited: list[str] | None,
+) -> list[str] | None:
+    for key in (_META_CLIENT_CAPABILITIES, "clientCapabilities"):
+        for read in (request_envelope_value, request_meta_value):
+            capabilities = read_client_capabilities(read(request_context, key))
+            if capabilities is not None:
+                return capabilities or None
+    return inherited or request_client_capabilities(request_context) or None
+
+
 def _resolve_protocol_version(request_context: Any | None) -> str | None:
     """Protocol version from the request or the upstream request context. @internal"""
     return (
@@ -443,6 +458,9 @@ def build_server_context(
         ),
         identity=resolved.identity,
         tenant=resolved.tenant if resolved.tenant is not None else server_ctx.tenant,
+        client_capabilities=_resolve_client_capabilities(
+            request_context, server_ctx.client_capabilities
+        ),
         client=_resolve_client_info(
             request_context,
             server_ctx,

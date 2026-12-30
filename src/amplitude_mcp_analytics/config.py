@@ -28,7 +28,7 @@ class AutocaptureConfig(TypedDict, total=False):
 
     - ``server_events``: umbrella default for the server connection/capability
       events (``[MCP] Session Initialized``, ``[MCP] Session Ended``,
-      ``[MCP] Tools Listed``). Overridable per sub-family via
+      ``[MCP] Tools Listed``, ``[MCP] Elicitation Completed``). Overridable per sub-family via
       ``session_lifecycle`` / ``tools_listed`` — e.g. hosts that build one MCP
       server per HTTP request typically want
       ``{"session_lifecycle": False, "tools_listed": True}``. Default ``True``.
@@ -57,7 +57,8 @@ replacement string, or ``None`` to omit the property entirely
 (``[MCP] Error Code`` and ``[MCP] Error Type`` are unaffected either way).
 
 Applied to every event that carries the property: ``[MCP] Tools Listed``,
-``[MCP] Tool Call Response``, and ``[MCP] Tool Call Rejected``. The same
+``[MCP] Tool Call Response``, ``[MCP] Tool Call Rejected``, and
+``[MCP] Elicitation Completed``. The same
 function redacts ``[MCP] Feedback Comment`` when comment capture is on.
 
 A sanitizer that raises is treated as ``None``. It fails **closed** — the raw

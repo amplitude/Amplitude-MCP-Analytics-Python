@@ -20,13 +20,17 @@ This wrapper does three jobs:
 
 from __future__ import annotations
 
+import functools
 import time
 from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
 from ..context.client_attribution import client_string, record_handshake
+from ..context.types import McpServerContext
 from .build_context import resolve_transport_evidence
+from .client_capabilities import read_client_capabilities
+from .elicitation import ElicitationObserver, ElicitationOutcome
 from .server_scope import ServerScope, scope_var
 
 __all__ = ["install_run_wrapper"]
@@ -79,11 +83,17 @@ class _ReadStreamProxy:
 
 
 class _WriteStreamProxy:
-    """Delegating send stream that observes messages after a successful send."""
+    """Delegating send stream with best-effort telemetry around sends."""
 
-    def __init__(self, inner: Any, observer: Callable[[Any], None]) -> None:
+    def __init__(
+        self,
+        inner: Any,
+        observer: Callable[[Any], None] | None = None,
+        elicitation: ElicitationObserver | None = None,
+    ) -> None:
         self._inner = inner
         self._observer = observer
+        self._elicitation = elicitation
 
     async def __aenter__(self) -> _WriteStreamProxy:
         await self._inner.__aenter__()
@@ -93,16 +103,42 @@ class _WriteStreamProxy:
         return await self._inner.__aexit__(*exc_info)
 
     async def send(self, item: Any) -> None:
-        await self._inner.send(item)
+        request_id = self._sending(item)
         try:
-            self._observer(item)
+            await self._inner.send(item)
+        except BaseException as error:
+            self._send_failed(request_id, error)
+            raise
+        self._sent(item)
+
+    def send_nowait(self, item: Any) -> None:
+        request_id = self._sending(item)
+        try:
+            self._inner.send_nowait(item)
+        except BaseException as error:
+            self._send_failed(request_id, error)
+            raise
+        self._sent(item)
+
+    def _sending(self, item: Any) -> int | str | None:
+        try:
+            if self._elicitation is not None:
+                return self._elicitation.sending(item)
+        except Exception:
+            pass
+        return None
+
+    def _send_failed(self, request_id: int | str | None, error: BaseException) -> None:
+        try:
+            if self._elicitation is not None and request_id is not None:
+                self._elicitation.send_failed(request_id, error)
         except Exception:
             pass
 
-    def send_nowait(self, item: Any) -> None:
-        self._inner.send_nowait(item)
+    def _sent(self, item: Any) -> None:
         try:
-            self._observer(item)
+            if self._observer is not None:
+                self._observer(item)
         except Exception:
             pass
 
@@ -126,7 +162,7 @@ class _HandshakeObserver:
     ) -> None:
         self._scope = scope
         self._on_initialized = on_initialized
-        self._pending: dict[Any, tuple[Any, SimpleNamespace]] = {}
+        self._pending: dict[Any, tuple[Any, SimpleNamespace, list[str] | None]] = {}
 
     def observe(self, item: Any) -> None:
         message = getattr(item, "message", None)
@@ -171,8 +207,9 @@ class _HandshakeObserver:
         result = getattr(root, "result", None)
         if pending is None or not isinstance(result, Mapping) or self._scope.ctx is None:
             return
-        client_info, request_context = pending
+        client_info, request_context, capabilities = pending
         record_handshake(self._scope.ctx, client_info, client_string(result.get("protocolVersion")))
+        self._scope.ctx.client_capabilities = capabilities
         self._on_initialized(self._scope, request_context)
 
     def _capture_initialize(self, root: Any, request: Any) -> None:
@@ -185,6 +222,7 @@ class _HandshakeObserver:
             self._pending[request_id] = (
                 params.get("clientInfo"),
                 SimpleNamespace(request=request, meta=params.get("_meta")),
+                read_client_capabilities(params.get("capabilities")) or None,
             )
 
 
@@ -195,6 +233,8 @@ def install_run_wrapper(
     install_hooks: Callable[[], None],
     on_initialized: Callable[[ServerScope, Any], None],
     on_ended: Callable[[ServerScope, float], None],
+    on_elicitation: Callable[[McpServerContext, ElicitationOutcome], None] | None = None,
+    get_elicitation_context: Callable[[ServerScope], McpServerContext | None] | None = None,
 ) -> None:
     """Replace ``low_level_server.run`` with the instrumented wrapper.
     Idempotent — a second install is a no-op.
@@ -225,8 +265,18 @@ def install_run_wrapper(
         stateless = bool(kwargs.get("stateless", args[1] if len(args) >= 2 else False))
         scope.transport_persists = not stateless
         observer = _HandshakeObserver(scope, on_initialized)
-        proxied_read = _ReadStreamProxy(read_stream, observer.observe)
-        proxied_write = _WriteStreamProxy(write_stream, observer.observe_outbound)
+        elicitation = (
+            ElicitationObserver(functools.partial(get_elicitation_context, scope), on_elicitation)
+            if on_elicitation is not None and get_elicitation_context is not None else None
+        )
+
+        def observe_inbound(item: Any) -> None:
+            observer.observe(item)
+            if elicitation is not None:
+                elicitation.received(item)
+
+        proxied_read = _ReadStreamProxy(read_stream, observe_inbound)
+        proxied_write = _WriteStreamProxy(write_stream, observer.observe_outbound, elicitation)
 
         token = scope_var().set(scope)
         try:
