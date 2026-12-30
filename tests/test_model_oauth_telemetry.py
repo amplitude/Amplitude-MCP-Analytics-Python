@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from typing import Annotated, Any
 
 import pytest
-from pydantic import AliasChoices, AliasPath, Field
+from pydantic import AliasChoices, AliasPath, Field, create_model
+from pydantic.json_schema import SkipJsonSchema
 
 from amplitude_mcp_analytics import (
     MCPAnalyticsConfig,
@@ -18,7 +19,9 @@ from amplitude_mcp_analytics.context.factory import create_server_context
 from amplitude_mcp_analytics.core.build_context import build_server_context
 from amplitude_mcp_analytics.core.mcp import unwrap_server
 from amplitude_mcp_analytics.core.tool_param import (
+    MODEL_PARAM,
     RATIONALE_PARAM,
+    ToolParam,
     advertise_tool_params,
     capture_tool_params,
 )
@@ -416,6 +419,26 @@ def test_preserves_rationale_field_alias_even_when_not_in_schema() -> None:
     with capture_tool_params((RATIONALE_PARAM,), manager, "tool", {"rationale": "owned"}) as clean:
         assert clean is None
         assert RATIONALE_PARAM.read(marker) is None
+
+
+@pytest.mark.parametrize("param", [RATIONALE_PARAM, MODEL_PARAM], ids=lambda param: param.name)
+def test_preserves_tool_field_hidden_by_skip_json_schema(param: ToolParam) -> None:
+    def tool() -> None:
+        pass
+
+    marker = param.enable(tool)
+    arg_model = create_model("ToolArgs", **{param.name: (SkipJsonSchema[str], ...)})
+    schema = arg_model.model_json_schema()
+    assert param.name not in schema["properties"]
+    registered = SimpleNamespace(
+        fn=tool, parameters=schema, fn_metadata=SimpleNamespace(arg_model=arg_model),
+    )
+    manager = SimpleNamespace(get_tool=lambda _: registered)
+    listed = {"tools": [{"name": "tool", "inputSchema": schema}]}
+    assert advertise_tool_params(listed, manager, (param,)) is listed
+    with capture_tool_params((param,), manager, "tool", {param.name: "owned"}) as clean:
+        assert clean is None
+        assert param.read(marker) is None
 
 
 @pytest.mark.anyio

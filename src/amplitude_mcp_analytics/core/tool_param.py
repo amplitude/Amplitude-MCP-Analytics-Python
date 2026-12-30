@@ -52,9 +52,12 @@ def _aliases_param(alias: Any, name: str) -> bool:
 def _declares_alias(tool: Any, name: str) -> bool:
     arg_model = getattr(getattr(tool, "fn_metadata", None), "arg_model", None)
     fields = getattr(arg_model, "model_fields", None)
-    return isinstance(fields, Mapping) and any(
-        _aliases_param(field.alias, name) or _aliases_param(field.validation_alias, name)
-        for field in fields.values()
+    return isinstance(fields, Mapping) and (
+        name in fields
+        or any(
+            _aliases_param(field.alias, name) or _aliases_param(field.validation_alias, name)
+            for field in fields.values()
+        )
     )
 
 
