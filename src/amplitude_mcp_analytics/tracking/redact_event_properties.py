@@ -3,8 +3,8 @@
 Dimension keys (everything in :data:`EVENT_PROPERTY_KEYS` except rationale
 and error message) pass through unchanged so attribution stays intact.
 Every other value — ``extra``, caller properties, ``[MCP] Rationale``,
-``[MCP] Error Message``, ``[MCP] Feedback Comment``, and ``[MCP] Param:``
-derived strings — is redacted.
+``[MCP] Error Message``, and ``[MCP] Feedback Comment`` — is redacted here.
+Captured ``[MCP] Param:`` values were already redacted before truncation.
 
 @internal
 """
@@ -69,6 +69,7 @@ _DIMENSION_KEYS = frozenset(
 def redact_freeform_properties(
     properties: dict[str, Any],
     privacy: PrivacyConfig,
+    redacted_derived_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Redact free-form values in a merged property bag. Dimension keys pass through.
 
@@ -78,10 +79,12 @@ def redact_freeform_properties(
     for key, value in properties.items():
         if key == EVENT_PROPERTY_KEYS["error_message_normalized"]:
             continue
-        if key in _DIMENSION_KEYS:
+        if key in _DIMENSION_KEYS or (
+            redacted_derived_params is not None and key in redacted_derived_params
+        ):
             redacted[key] = value
             continue
-        cleaned = privacy.redact_value(value)
+        cleaned = privacy.redact_property(key, value)
         cap = _FREE_TEXT_CAPS.get(key)
         if isinstance(cleaned, str) and cap is not None and len(cleaned) > cap:
             cleaned = cleaned[:cap]

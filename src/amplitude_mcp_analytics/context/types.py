@@ -199,15 +199,16 @@ class ToolParamCapture(TypedDict, total=False):
     - ``route_key``: parameter whose value distinguishes multiplexed routes of
       one tool. Intended for small schema enums (string, finite number, or
       boolean) — not high-cardinality ids such as ``user_id``.
-    - ``derive``: project parameters into bounded, chartable scalar facts,
-      emitted as ``[MCP] Param: <key>``.
+    - ``derive``: project parameters into redacted facts (strings, finite
+      numbers, booleans, dictionaries, lists, or tuples), emitted as
+      ``[MCP] Param: <key>``.
     - ``never``: keys excluded from capture for this tool — both input keys on
       the shape/keys list and derived fact names. Unioned with the global
       ``never_keys`` list.
     """
 
     route_key: str
-    derive: Callable[[Mapping[str, Any]], Mapping[str, str | int | float | bool]]
+    derive: Callable[[Mapping[str, Any]], Mapping[str, object]]
     never: Sequence[str]
 
 

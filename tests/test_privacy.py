@@ -187,6 +187,70 @@ class TestRedactPiiPatterns:
 
 
 class TestPrivacyConfig:
+    def test_masks_sensitive_fields_but_not_token_counts(self) -> None:
+        payload = {
+            "Authorization": "opaque",
+            "apiKey": 123,
+            "x-API-key": "opaque",
+            "client_secret": {"opaque": True},
+            "nested": [{"access_token": "opaque", "Set-Cookie": ["opaque"], "password": False}],
+            "max_tokens": 5,
+            "token_count": 6,
+            "tokenizer": "test",
+        }
+        assert PrivacyConfig().redact_value(payload) == {
+            "Authorization": "[REDACTED]",
+            "apiKey": "[REDACTED]",
+            "x-API-key": "[REDACTED]",
+            "client_secret": "[REDACTED]",
+            "nested": [{"access_token": "[REDACTED]", "Set-Cookie": "[REDACTED]", "password": "[REDACTED]"}],
+            "max_tokens": 5,
+            "token_count": 6,
+            "tokenizer": "test",
+        }
+        assert PrivacyConfig(redact_pii=False).redact_value(payload) == payload
+
+    @pytest.mark.parametrize(
+        "credential",
+        [
+            "sk-" + "a" * 20, "pk-" + "a" * 20, "rk-" + "a" * 20,
+            "ghp_" + "a" * 36, "github_pat_" + "a" * 22, "glpat-" + "a" * 20,
+            "xoxb-fake-token-placeholder", "xapp-fake-token-placeholder", "npm_" + "a" * 36,
+            "AIza" + "a" * 35, "AKIA" + "X" * 16, "ASIA" + "X" * 16,
+            "eyJexample.example.signature", "Bearer fake.token", "Basic ZXhhbXBsZTpmYWtl",
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nnot-a-real-key\n-----END ENCRYPTED PRIVATE KEY-----",
+        ],
+    )
+    def test_masks_credentials(self, credential: str) -> None:
+        assert redact_pii_patterns(f"begin {credential} end") == "begin [REDACTED] end"
+
+    def test_masks_url_userinfo_before_emails_and_incomplete_pem(self) -> None:
+        assert redact_pii_patterns("postgres://user:pass@example.com/db user@example.com Basic setup") == (
+            "postgres://[REDACTED]@example.com/db [email] Basic setup"
+        )
+        assert redact_pii_patterns("key: -----BEGIN PRIVATE KEY-----\nnot-a-real-key") == "key: [REDACTED]"
+        assert redact_pii_patterns("") == ""
+
+    def test_redacts_credential_like_emails_without_affecting_url_userinfo(self) -> None:
+        assert redact_pii_patterns("sk_live_1234567890abcdef@example.com https://user:pass@host") == (
+            "[email] https://[REDACTED]@host"
+        )
+
+    def test_caps_utf16_strings_after_redaction(self) -> None:
+        privacy = PrivacyConfig(custom_redaction_patterns=["sensitive"])
+        redacted = privacy.redact_value(
+            ["", "sensitive", {"note": "sensitive and more", "emoji": "x😀" * 5}],
+            max_string_length=12,
+        )
+        assert redacted == ["", "[REDACTED]", {"note": "[REDACTED] …", "emoji": "x😀" * 3 + "x…"}]
+        assert privacy.redact_value(redacted, max_string_length=12) == redacted
+        assert privacy.redact_value("abc😀def", max_string_length=6) == "abc😀…"
+        assert privacy.redact_value("abc😀", max_string_length=5) == "abc😀"
+
+    def test_detects_base64_after_custom_redaction(self) -> None:
+        privacy = PrivacyConfig(custom_redaction_fn=lambda _text: PNG_BASE64)
+        assert privacy.redact_value("new image") == REDACTED_IMAGE_PLACEHOLDER
+
     def test_walks_nested_objects_lists_and_tuples_and_leaves_keys_and_primitives(
         self,
     ) -> None:

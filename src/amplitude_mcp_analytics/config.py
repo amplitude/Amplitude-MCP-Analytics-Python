@@ -226,8 +226,8 @@ class MCPAnalyticsConfig:
         self.sanitize_rationale = (
             sanitize_rationale if callable(sanitize_rationale) else None
         )
-        #: Apply the built-in PII patterns (email, phone, SSN, credit card,
-        #: IPv4/IPv6) to free-form event content: ``extra``, properties passed
+        #: Apply built-in PII and credential redaction (including sensitive-key
+        #: masking) to free-form event content: ``extra``, properties passed
         #: to ``track_server_event`` / ``track_tool_event``, ``[MCP] Rationale``,
         #: ``[MCP] Error Message``, and derived ``[MCP] Param:`` values.
         #: Base64-encoded images in those values are redacted regardless. On by
