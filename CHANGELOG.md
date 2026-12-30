@@ -12,6 +12,30 @@ recorded in `.release-please-manifest.json`. There is no `v0.1.0` tag and no
 `0.1.0` distribution; `0.2.0` is this package's first published version, and it
 contains everything described under both headings.
 
+## [0.9.0](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/compare/v0.8.0...v0.9.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* send SHA-256 digest of the session ID as [MCP] Session ID and fallback user_id ([#39](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/39))
+
+### Features
+
+* add MCP elicitation and client capability tracking ([#45](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/45)) ([27227b3](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/27227b3adf0751db224896b41067959f9f574e27))
+* add model attribution and OAuth telemetry ([#44](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/44)) ([5ca0a84](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/5ca0a84317b3d1621596d56b22da9e1c8e1d0eda))
+* auto-inject optional rationale parameter with fallback ([#46](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/46)) ([0a05e8e](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/0a05e8e0a791e2016f5d7d7b130b592dd596fc5a))
+* emit [MCP] Trace ID on tool-scope events ([#42](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/42)) ([f6d5699](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/f6d5699df12f631983e6f66dff2e6c20a42ae3c2))
+* upgrade redaction pipeline for structured payloads ([#43](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/43)) ([ad1c7ad](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/ad1c7ad530ad40be0e2b767ee16448042188ad74))
+
+
+### Bug Fixes
+
+* cap [MCP] Error Message at 500 characters after sanitization and redaction ([#35](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/35)) ([baf9d90](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/baf9d90a641d2295e4098bb65c43ed0238e799db))
+* measure [MCP] Request Size from supplied arguments ([#41](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/41)) ([ed132a6](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/ed132a63151e23b3ae8ab3081bd3b0a1cd27ce99))
+* redact 13–19 digit Luhn-valid credit card numbers ([#38](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/38)) ([1575db9](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/1575db9f63c99b59f20f7efb4b072eae03b2f1a8))
+* redact emails immediately followed by digits or underscores ([#37](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/37)) ([5c4d500](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/5c4d5006e1469d619f134a39715c24a088650292))
+* send SHA-256 digest of the session ID as [MCP] Session ID and fallback user_id ([#39](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/issues/39)) ([bbba8f2](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/commit/bbba8f2aa44fc1a4dbbc6d1fbed3668912a52d53))
+
 ## [0.8.0](https://github.com/amplitude/Amplitude-MCP-Analytics-Python/compare/v0.7.0...v0.8.0) (2026-12-01)
 
 
